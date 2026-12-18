@@ -50,6 +50,57 @@ function parseCategoryInput(value: unknown, partial: boolean) {
 export function createAdminRouter(database: Db, middleware: AuthMiddleware) {
   const router = Router();
 
+  router.get(
+    "/dashboard/summary",
+    middleware.requireAuth,
+    middleware.requireRole("admin"),
+    async (_request, response) => {
+      const users = database.collection<StoredAuthUser>("user");
+      const [totalRegisteredCustomers, totalCateringManagers, totalCateringPackages, bookingStats] = await Promise.all([
+        users.countDocuments({ role: "customer" }),
+        users.countDocuments({ role: "catering_manager" }),
+        database.collection<CateringPackage>("cateringPackages").countDocuments(),
+        database.collection("bookings").aggregate<{
+          totalBookings: number;
+          totalCompletedEvents: number;
+          totalRevenueReceived: number;
+        }>([
+          {
+            $group: {
+              _id: null,
+              totalBookings: { $sum: 1 },
+              totalCompletedEvents: {
+                $sum: { $cond: [{ $eq: ["$status", "completed"] }, 1, 0] },
+              },
+              totalRevenueReceived: {
+                $sum: {
+                  $cond: [
+                    { $eq: ["$paymentStatus", "paid"] },
+                    "$totalAmount",
+                    0,
+                  ],
+                },
+              },
+            },
+          },
+        ]).toArray(),
+      ]);
+      const stats = bookingStats[0];
+
+      response.json({
+        success: true,
+        stats: {
+          totalRegisteredCustomers,
+          totalCateringManagers,
+          totalCateringPackages,
+          totalBookings: stats?.totalBookings ?? 0,
+          totalCompletedEvents: stats?.totalCompletedEvents ?? 0,
+          totalRevenueReceived: stats?.totalRevenueReceived ?? 0,
+        },
+      });
+    },
+  );
+
   router.patch(
     "/users/:userId/role",
     middleware.requireAuth,
