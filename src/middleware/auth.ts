@@ -20,6 +20,8 @@ export type ResourceScopeResolver = (
   request: Request,
 ) => Promise<ResourceScope | null>;
 
+export type AuthMiddleware = ReturnType<typeof createAuthMiddleware>;
+
 export function createAuthMiddleware(database: Db) {
   const requireAuth: RequestHandler = async (request, response, next) => {
     const authorization = request.get("authorization");

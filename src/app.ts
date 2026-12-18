@@ -5,6 +5,8 @@ import type { Db } from "mongodb";
 import type { createAuth } from "./auth.js";
 import { createAuthMiddleware } from "./middleware/auth.js";
 import { createAdminRouter } from "./routes/admin.routes.js";
+import { createCatalogRouter } from "./routes/catalog.routes.js";
+import { createManagerPackagesRouter } from "./routes/manager-packages.routes.js";
 
 type Auth = ReturnType<typeof createAuth>;
 
@@ -25,6 +27,8 @@ export function createApp(auth: Auth, database: Db) {
 
   app.use(express.json());
 
+  app.use("/api/packages", createCatalogRouter(database));
+  app.use("/api/manager/packages", createManagerPackagesRouter(database, authorization));
   app.use("/api/admin", createAdminRouter(database, authorization));
 
   app.get("/api/health", (_req, res) => {
