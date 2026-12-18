@@ -1,6 +1,7 @@
 import { betterAuth } from "better-auth";
 import { mongodbAdapter } from "better-auth/adapters/mongodb";
-import { jwt } from "better-auth/plugins";
+import { admin, jwt } from "better-auth/plugins";
+import { adminAc, userAc } from "better-auth/plugins/admin/access";
 import type { Db } from "mongodb";
 
 export function getAuthBaseURL(): string {
@@ -39,17 +40,16 @@ export function createAuth(database: Db) {
       enabled: true,
     },
     socialProviders,
-    user: {
-      additionalFields: {
-        role: {
-          type: "string",
-          required: false,
-          defaultValue: "customer",
-          input: false,
-        },
-      },
-    },
     plugins: [
+      admin({
+        defaultRole: "customer",
+        adminRoles: ["admin"],
+        roles: {
+          admin: adminAc,
+          customer: userAc,
+          catering_manager: userAc,
+        },
+      }),
       jwt({
         jwks: {
           keyPairConfig: {

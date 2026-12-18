@@ -4,6 +4,9 @@ import { userIdFilter } from "../db/userIds.js";
 import type { AuthMiddleware } from "../middleware/auth.js";
 import type { CateringCategory, CateringPackage } from "../types/catalog.js";
 import type { StoredAuthUser } from "../types/auth.js";
+import type { BookingRecord } from "../types/booking.js";
+import { serializeBooking } from "./booking-utils.js";
+import { serializePackageList } from "./package-serialization.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -49,6 +52,142 @@ function parseCategoryInput(value: unknown, partial: boolean) {
 
 export function createAdminRouter(database: Db, middleware: AuthMiddleware) {
   const router = Router();
+
+  router.get(
+    "/managers",
+    middleware.requireAuth,
+    middleware.requireRole("admin"),
+    async (_request, response) => {
+      const managers = await database.collection<StoredAuthUser>("user")
+        .find({ role: "catering_manager" })
+        .project({ _id: 1, id: 1, name: 1, email: 1, image: 1, createdAt: 1, banned: 1 })
+        .sort({ createdAt: -1 })
+        .toArray();
+      const managerIds = managers
+        .map((manager) => manager._id instanceof ObjectId
+          ? manager._id
+          : ObjectId.isValid(String(manager._id)) ? new ObjectId(String(manager._id)) : null)
+        .filter((id): id is ObjectId => id !== null);
+      type ManagerCount = { _id: ObjectId; count: number };
+      let packageCounts: ManagerCount[] = [];
+      let bookingCounts: ManagerCount[] = [];
+      if (managerIds.length) {
+        [packageCounts, bookingCounts] = await Promise.all([
+          database.collection<CateringPackage>("cateringPackages").aggregate<ManagerCount>([
+            { $match: { managerId: { $in: managerIds } } },
+            { $group: { _id: "$managerId", count: { $sum: 1 } } },
+          ]).toArray(),
+          database.collection<BookingRecord>("bookings").aggregate<ManagerCount>([
+            { $match: { managerId: { $in: managerIds } } },
+            { $group: { _id: "$managerId", count: { $sum: 1 } } },
+          ]).toArray(),
+        ]);
+      }
+      const packagesByManager = new Map(packageCounts.map((entry) => [entry._id.toHexString(), entry.count]));
+      const bookingsByManager = new Map(bookingCounts.map((entry) => [entry._id.toHexString(), entry.count]));
+
+      response.json({
+        success: true,
+        managers: managers.map((manager) => {
+          const id = manager.id ?? String(manager._id);
+          const countKey = ObjectId.isValid(id) ? new ObjectId(id).toHexString() : id;
+          return {
+            id,
+            name: manager.name ?? "",
+            email: manager.email ?? "",
+            image: manager.image ?? null,
+            createdAt: manager.createdAt ?? null,
+            isActive: manager.banned !== true,
+            packageCount: packagesByManager.get(countKey) ?? 0,
+            bookingCount: bookingsByManager.get(countKey) ?? 0,
+          };
+        }),
+      });
+    },
+  );
+
+  router.get(
+    "/managers/:managerId",
+    middleware.requireAuth,
+    middleware.requireRole("admin"),
+    async (request, response) => {
+      const managerId = String(request.params.managerId);
+      const manager = await database.collection<StoredAuthUser>("user").findOne(
+        userIdFilter(managerId),
+        { projection: { _id: 1, id: 1, name: 1, email: 1, image: 1, createdAt: 1, banned: 1, banReason: 1, role: 1 } },
+      );
+      if (!manager || manager.role !== "catering_manager") {
+        response.status(404).json({ success: false, message: "Catering manager not found" });
+        return;
+      }
+      const managerObjectId = ObjectId.isValid(managerId) ? new ObjectId(managerId) : null;
+      let packages: CateringPackage[] = [];
+      let bookings: BookingRecord[] = [];
+      if (managerObjectId) {
+        [packages, bookings] = await Promise.all([
+            database.collection<CateringPackage>("cateringPackages").find({ managerId: managerObjectId }).sort({ createdAt: -1 }).toArray(),
+            database.collection<BookingRecord>("bookings").find({ managerId: managerObjectId }).sort({ createdAt: -1 }).toArray(),
+          ]);
+      }
+
+      response.json({
+        success: true,
+        manager: {
+          id: manager.id ?? String(manager._id),
+          name: manager.name ?? "",
+          email: manager.email ?? "",
+          image: manager.image ?? null,
+          createdAt: manager.createdAt ?? null,
+          isActive: manager.banned !== true,
+          banReason: manager.banReason ?? null,
+        },
+        packages: await serializePackageList(database, packages),
+        bookings: bookings.map(serializeBooking),
+      });
+    },
+  );
+
+  router.patch(
+    "/managers/:managerId/status",
+    middleware.requireAuth,
+    middleware.requireRole("admin"),
+    async (request, response) => {
+      const managerId = String(request.params.managerId);
+      if (managerId === request.authUser?.id) {
+        response.status(403).json({ success: false, message: "Administrators cannot deactivate their own account here" });
+        return;
+      }
+      if (typeof request.body?.isActive !== "boolean") {
+        response.status(400).json({ success: false, message: "isActive must be a boolean" });
+        return;
+      }
+
+      const users = database.collection<StoredAuthUser>("user");
+      const manager = await users.findOne(userIdFilter(managerId), {
+        projection: { id: 1, _id: 1, role: 1 },
+      });
+      if (!manager || manager.role !== "catering_manager") {
+        response.status(404).json({ success: false, message: "Catering manager not found" });
+        return;
+      }
+
+      const isActive = request.body.isActive;
+      await users.updateOne(userIdFilter(managerId), {
+        $set: {
+          banned: !isActive,
+          banReason: isActive ? null : "Account deactivated by a platform administrator",
+          banExpires: null,
+          updatedAt: new Date(),
+        },
+      });
+      if (!isActive) {
+        const authUserId = manager.id ?? String(manager._id);
+        await database.collection("session").deleteMany({ userId: authUserId });
+      }
+
+      response.json({ success: true, managerId, isActive });
+    },
+  );
 
   router.get(
     "/dashboard/summary",

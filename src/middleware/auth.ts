@@ -63,7 +63,7 @@ export function createAuthMiddleware(database: Db) {
     try {
       user = await database.collection<StoredAuthUser>("user").findOne(
         userIdFilter(subject),
-        { projection: { id: 1, _id: 1, name: 1, email: 1, role: 1 } },
+        { projection: { id: 1, _id: 1, name: 1, email: 1, role: 1, banned: 1 } },
       );
     } catch (error) {
       next(error);
@@ -74,6 +74,14 @@ export function createAuthMiddleware(database: Db) {
       response.status(401).json({
         success: false,
         message: "Authenticated user no longer exists",
+      });
+      return;
+    }
+
+    if (user.banned) {
+      response.status(403).json({
+        success: false,
+        message: "This account is inactive",
       });
       return;
     }
