@@ -1,12 +1,15 @@
 import "dotenv/config";
-import app from "./app.js";
-import { connectDB } from "./config/db.js";
+import { createApp } from "./app.js";
+import { createAuth } from "./auth.js";
+import { connectDB, getDB } from "./config/db.js";
 
 const PORT = process.env.PORT || 5000;
 
 async function startServer() {
   try {
     await connectDB();
+    const auth = createAuth(getDB());
+    const app = createApp(auth, getDB());
 
     app.listen(PORT, () => {
       console.log(`CaterPro server running on port ${PORT}`);

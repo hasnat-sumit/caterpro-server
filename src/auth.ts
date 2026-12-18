@@ -1,0 +1,67 @@
+import { betterAuth } from "better-auth";
+import { mongodbAdapter } from "better-auth/adapters/mongodb";
+import { jwt } from "better-auth/plugins";
+import type { Db } from "mongodb";
+
+export function getAuthBaseURL(): string {
+  return (
+    process.env.BETTER_AUTH_URL ||
+    `http://localhost:${process.env.PORT || "5000"}`
+  );
+}
+
+export function createAuth(database: Db) {
+  const secret = process.env.BETTER_AUTH_SECRET;
+  if (!secret) {
+    throw new Error("BETTER_AUTH_SECRET is missing");
+  }
+
+  const clientUrl = process.env.CLIENT_URL || "http://localhost:3000";
+  const googleClientId = process.env.GOOGLE_CLIENT_ID;
+  const googleClientSecret = process.env.GOOGLE_CLIENT_SECRET;
+  const socialProviders =
+    googleClientId && googleClientSecret
+      ? {
+          google: {
+            clientId: googleClientId,
+            clientSecret: googleClientSecret,
+          },
+        }
+      : undefined;
+
+  return betterAuth({
+    appName: "CaterPro",
+    baseURL: getAuthBaseURL(),
+    secret,
+    database: mongodbAdapter(database),
+    trustedOrigins: [clientUrl],
+    emailAndPassword: {
+      enabled: true,
+    },
+    socialProviders,
+    user: {
+      additionalFields: {
+        role: {
+          type: "string",
+          required: false,
+          defaultValue: "customer",
+          input: false,
+        },
+      },
+    },
+    plugins: [
+      jwt({
+        jwks: {
+          keyPairConfig: {
+            alg: "EdDSA",
+            crv: "Ed25519",
+          },
+        },
+        jwt: {
+          issuer: getAuthBaseURL(),
+          audience: getAuthBaseURL(),
+        },
+      }),
+    ],
+  });
+}

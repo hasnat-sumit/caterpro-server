@@ -1,20 +1,38 @@
 import express from "express";
 import cors from "cors";
+import { toNodeHandler } from "better-auth/node";
+import type { Db } from "mongodb";
+import type { createAuth } from "./auth.js";
+import { createAuthMiddleware } from "./middleware/auth.js";
+import { createAdminRouter } from "./routes/admin.routes.js";
 
-const app = express();
+type Auth = ReturnType<typeof createAuth>;
 
-app.use(cors({
-  origin: "http://localhost:3000",
-  credentials: true,
-}));
+export function createApp(auth: Auth, database: Db) {
+  const app = express();
+  const clientUrl = process.env.CLIENT_URL || "http://localhost:3000";
+  const authorization = createAuthMiddleware(database);
 
-app.use(express.json());
+  app.use(
+    cors({
+      origin: clientUrl,
+      credentials: true,
+    }),
+  );
 
-app.get("/api/health", (_req, res) => {
-  res.json({
-    success: true,
-    message: "CaterPro API is running",
+  // Better Auth needs the unparsed request body, so mount it before express.json().
+  app.all("/api/auth/*splat", toNodeHandler(auth));
+
+  app.use(express.json());
+
+  app.use("/api/admin", createAdminRouter(database, authorization));
+
+  app.get("/api/health", (_req, res) => {
+    res.json({
+      success: true,
+      message: "CaterPro API is running",
+    });
   });
-});
 
-export default app;
+  return app;
+}
