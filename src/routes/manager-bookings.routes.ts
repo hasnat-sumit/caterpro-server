@@ -6,7 +6,8 @@ import { objectIdFrom, serializeBooking } from "./booking-utils.js";
 
 const allowedTransitions: Partial<Record<BookingStatus, BookingStatus[]>> = {
   pending: ["confirmed", "rejected"],
-  confirmed: ["in_progress"],
+  confirmed: ["preparation"],
+  preparation: ["in_progress"],
   in_progress: ["completed"],
 };
 
@@ -52,7 +53,8 @@ export function createManagerBookingsRouter(database: Db, authorization: AuthMid
     const requestedStatus = request.body?.status;
     const nextStatus: BookingStatus | null =
       requestedStatus === "confirmed" || requestedStatus === "rejected" ||
-      requestedStatus === "in_progress" || requestedStatus === "completed"
+      requestedStatus === "preparation" || requestedStatus === "in_progress" ||
+      requestedStatus === "completed"
         ? requestedStatus
         : null;
     if (!nextStatus) {

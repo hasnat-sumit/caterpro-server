@@ -5,6 +5,7 @@ export const BOOKING_STATUSES = [
   "pending",
   "confirmed",
   "rejected",
+  "preparation",
   "in_progress",
   "completed",
   "cancelled",
