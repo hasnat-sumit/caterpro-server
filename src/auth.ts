@@ -47,6 +47,8 @@ export function createAuth(database: Db) {
         businessPhone: { type: "string", required: false, input: false },
         businessAddress: { type: "string", required: false, input: false },
         businessImage: { type: "string", required: false, input: false },
+        phone: { type: "string", required: false, input: false },
+        address: { type: "string", required: false, input: false },
       },
     },
     plugins: [

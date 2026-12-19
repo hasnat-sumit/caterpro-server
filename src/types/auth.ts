@@ -24,6 +24,9 @@ export type StoredAuthUser = {
   businessPhone?: string;
   businessAddress?: string;
   businessImage?: string;
+  phone?: string;
+  address?: string;
+  updatedAt?: Date;
 };
 
 export function isUserRole(role: unknown): role is UserRole {

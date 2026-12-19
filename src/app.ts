@@ -11,6 +11,7 @@ import { createManagerDashboardRouter } from "./routes/manager-dashboard.routes.
 import { createManagerBookingsRouter } from "./routes/manager-bookings.routes.js";
 import { createManagerPackagesRouter } from "./routes/manager-packages.routes.js";
 import { createManagerProfileRouter } from "./routes/manager-profile.routes.js";
+import { createCustomerProfileRouter } from "./routes/customer-profile.routes.js";
 import { createPaymentRouter } from "./routes/payment.routes.js";
 import { createAssistantRouter } from "./routes/assistant.routes.js";
 
@@ -36,6 +37,7 @@ export function createApp(auth: Auth, database: Db) {
 
   app.use("/api/packages", createCatalogRouter(database));
   app.use("/api/customer/bookings", createCustomerBookingsRouter(database, authorization));
+  app.use("/api/customer/profile", createCustomerProfileRouter(database, authorization));
   app.use("/api/manager/dashboard", createManagerDashboardRouter(database, authorization));
   app.use("/api/manager/bookings", createManagerBookingsRouter(database, authorization));
   app.use("/api/manager/packages", createManagerPackagesRouter(database, authorization));
