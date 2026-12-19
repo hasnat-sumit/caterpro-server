@@ -1,25 +1,82 @@
 # CaterPro API
 
-Express and TypeScript API for CaterPro, backed by MongoDB and Better Auth.
+Express 5 + TypeScript + MongoDB API for **CaterPro**, a catering service management platform. Authentication and role authorization are provided by **Better Auth** with JWT/JWKS verification.
+
+## Live API
+
+_Not deployed yet — add the production API URL here once deployed._
 
 ## Implemented areas
 
-- Better Auth email/password and optional Google sign-in, JWT/JWKS, and database-backed role authorization.
-- Public package catalog and package details with customer reviews.
-- Customer booking requests, booking history, cancellation, and post-event review submission.
-- Manager booking workflows, package management, dashboard summaries, and business profiles.
-- Admin customer and manager management, role authorization, package and booking oversight, categories, and platform summaries.
-- Hosted SSLCommerz payment initiation and callback validation, with customer, manager, and admin transaction histories.
-- Optional Gemini-powered package assistant backed by published package records.
+- Better Auth email/password and optional Google sign-in, JWT/JWKS verification, and database-backed role authorization (`admin`, `catering_manager`, `customer`).
+- Public catalog: categories, packages, package details, testimonials/reviews, and package search/filtering.
+- Customer bookings: create booking requests, list/detail, cancel, pay after event completion via SSLCommerz, and submit post-event reviews.
+- Customer profile: read/update phone, address, and name.
+- Manager dashboard: booking summaries, booking workflow (confirm/reject/prepare/in-progress/complete), package and menu management, business profile, payments.
+- Admin: customer/manager directories, role management, categories, packages, bookings search/filter and cancellation, platform summaries, transaction history.
+- Payments: hosted SSLCommerz initiation and callback validation; customer, manager, and admin transaction histories. Payment endpoints return `503` until gateway credentials are configured.
+- Notifications: in-app notifications for booking/payment events, list, mark read, mark all read.
+- Assistant: optional Gemini-powered package assistant grounded in live catalog data; falls back to catalog-based recommendations when `GEMINI_API_KEY`/`GEMINI_MODEL` are not set.
+- Hardening: multi-origin CORS with credentials, production `HttpOnly; Secure; SameSite=None` cookies, JSON 404 handler, and centralized error handler.
+
+## npm packages
+
+- **Runtime:** `express` 5, `better-auth`, `mongodb`, `cors`, `dotenv`, `jose`
+- **Dev/build:** `typescript`, `tsx`, `@types/express`, `@types/cors`, `@types/node`
+
+## Environment variables
+
+Copy `.env.example` to `.env` and configure:
+
+| Variable | Purpose |
+| --- | --- |
+| `PORT` | API port (default `5000`) |
+| `CLIENT_URL` | Allowed client origin(s); comma-separated supported, e.g. `http://localhost:3000` |
+| `MONGODB_URI`, `DATABASE_NAME` | MongoDB connection string and database name |
+| `BETTER_AUTH_SECRET` | Strong random secret (e.g. `npx auth secret`) |
+| `BETTER_AUTH_URL` | Public API origin; must be reachable by the API itself for remote JWKS verification |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Optional Google OAuth (disabled when either is missing) |
+| `SSLCOMMERZ_STORE_ID`, `SSLCOMMERZ_STORE_PASSWORD`, `SSLCOMMERZ_SANDBOX` | SSLCommerz gateway credentials (sandbox flag) |
+| `API_PUBLIC_URL` | Public API origin used for SSLCommerz callback URLs; must be reachable by the gateway |
+| `GEMINI_API_KEY`, `GEMINI_MODEL` | Optional Gemini assistant configuration |
+| `SEED_PASSWORD` | Optional override for the demo password used by the seed script |
+
+Keep `.env` out of version control. Integration features remain disabled until their server-side values are configured.
 
 ## Local development
 
-1. Copy `.env.example` to `.env` and set a strong random `BETTER_AUTH_SECRET`.
-2. Point `MONGODB_URI` at a local MongoDB server and set `DATABASE_NAME` to a development database.
-3. Set `CLIENT_URL` to the client origin (normally `http://localhost:3000`).
-4. Run `npm install`, then `npm run dev`.
+```bash
+npm install
+cp .env.example .env   # fill in values
+npm run seed           # optional, idempotent demo data
+npm run dev            # http://localhost:5000
+```
 
-Google sign-in, SSLCommerz checkout, and Gemini assistance remain unavailable until their server-side environment values are configured. For SSLCommerz callbacks, `API_PUBLIC_URL` must be a publicly reachable API origin when testing with the gateway. Keep `.env` out of version control.
+Health check: `GET /api/health`.
+
+### Seed script
+
+`npm run seed` creates (or updates) demo data idempotently:
+
+- Accounts: `admin@caterpro.com`, `manager@caterpro.com`, `manager2@caterpro.com`, `customer@caterpro.com`, `customer2@caterpro.com`
+- 5 categories, 6 published packages with images/menu items, 7 bookings across statuses, 3 paid transactions, and 3 reviews
+
+All seeded accounts use `SEED_PASSWORD` (default `CaterPro@12345`). Override `SEED_PASSWORD` with a strong value and change/remove demo accounts before using seeded data in public production.
+
+## API overview
+
+- `GET /api/health`
+- `/api/auth/*` — Better Auth endpoints (sign up/in, session, token, JWKS, Google OAuth when configured)
+- `GET /api/packages`, `GET /api/packages/categories`, `GET /api/packages/testimonials`, `GET /api/packages/:packageId`
+- `/api/customer/bookings` — create/list bookings, detail, cancel, review
+- `GET/PATCH /api/customer/profile`
+- `/api/manager/dashboard`, `/api/manager/bookings`, `/api/manager/packages`, `/api/manager/profile`
+- `/api/notifications` — list, mark read, mark all read
+- `/api/payments` — SSLCommerz checkout initiation and callbacks
+- `POST /api/assistant` — Gemini/catalog-grounded assistant
+- `/api/admin/*` — users/customers/managers, roles, categories, packages, bookings, summaries, transactions
+
+Authenticated routes require `Authorization: Bearer <token>` issued by the Better Auth JWT plugin.
 
 ## Checks
 
@@ -27,4 +84,12 @@ Google sign-in, SSLCommerz checkout, and Gemini assistance remain unavailable un
 npm run build
 ```
 
-The API health endpoint is `GET /api/health`.
+## Deployment
+
+Deploy to Render/Railway/any Node host with MongoDB Atlas:
+
+- Build: `npm install && npm run build`, start: `npm start`
+- Set `NODE_ENV=production`, `CLIENT_URL=https://<client-domain>`, `BETTER_AUTH_URL=https://<api-domain>`, `API_PUBLIC_URL=https://<api-domain>`, Atlas `MONGODB_URI`, `DATABASE_NAME`, and `BETTER_AUTH_SECRET`
+- Optionally add Google OAuth, SSLCommerz, and Gemini credentials
+- Run `npm run seed` only if you want demo data (with a custom `SEED_PASSWORD`)
+- Add the live API URL and client URL to the READMEs
