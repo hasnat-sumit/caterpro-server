@@ -1,6 +1,7 @@
 import { ObjectId, type Db } from "mongodb";
 import { Router } from "express";
 import type { AuthMiddleware } from "../middleware/auth.js";
+import type { StoredAuthUser } from "../types/auth.js";
 import type { CateringCategory, CateringPackage } from "../types/catalog.js";
 import type { BookingRecord, BookingStatusChange } from "../types/booking.js";
 import { notifyUser } from "../notifications.js";
@@ -96,11 +97,16 @@ export function createCustomerBookingsRouter(database: Db, authorization: AuthMi
       response.status(404).json({ success: false, message: "Catering package not found" });
       return;
     }
-    const activeManager = await database.collection("user").findOne({
+    const activeManager = await database.collection<StoredAuthUser>("user").findOne({
       _id: packageItem.managerId,
       role: "catering_manager",
       banned: { $ne: true },
-    }, { projection: { _id: 1 } });
+    }, {
+      projection: {
+        id: 1, _id: 1, name: 1, email: 1,
+        businessName: 1, businessPhone: 1, businessAddress: 1,
+      },
+    });
     if (!activeManager) {
       response.status(404).json({ success: false, message: "Catering package not found" });
       return;
@@ -136,6 +142,13 @@ export function createCustomerBookingsRouter(database: Db, authorization: AuthMi
       customerName: customer.name,
       customerEmail: customer.email,
       managerId: packageItem.managerId,
+      manager: {
+        name: activeManager.name ?? "",
+        businessName: activeManager.businessName ?? "",
+        businessPhone: activeManager.businessPhone ?? "",
+        businessAddress: activeManager.businessAddress ?? "",
+        businessEmail: activeManager.email ?? "",
+      },
       packageId: packageItem._id,
       package: {
         name: packageItem.name,

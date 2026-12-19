@@ -38,12 +38,21 @@ export type BookingPackageSnapshot = {
   additionalInfo: string;
 };
 
+export type BookingManagerSnapshot = {
+  name: string;
+  businessName: string;
+  businessPhone: string;
+  businessAddress: string;
+  businessEmail: string;
+};
+
 export type BookingRecord = {
   _id: ObjectId;
   customerId: ObjectId;
   customerName: string;
   customerEmail: string;
   managerId: ObjectId;
+  manager?: BookingManagerSnapshot;
   packageId: ObjectId;
   package: BookingPackageSnapshot;
   eventDate: string;
