@@ -4,6 +4,14 @@ import { admin, jwt } from "better-auth/plugins";
 import { adminAc, userAc } from "better-auth/plugins/admin/access";
 import type { Db } from "mongodb";
 
+export function getClientOrigins(): string[] {
+  const configured = (process.env.CLIENT_URL || "http://localhost:3000")
+    .split(",")
+    .map((origin) => origin.trim().replace(/\/+$/, ""))
+    .filter(Boolean);
+  return configured.length > 0 ? configured : ["http://localhost:3000"];
+}
+
 export function getAuthBaseURL(): string {
   return (
     process.env.BETTER_AUTH_URL ||
@@ -17,7 +25,8 @@ export function createAuth(database: Db) {
     throw new Error("BETTER_AUTH_SECRET is missing");
   }
 
-  const clientUrl = process.env.CLIENT_URL || "http://localhost:3000";
+  const clientOrigins = getClientOrigins();
+  const isProduction = process.env.NODE_ENV === "production";
   const googleClientId = process.env.GOOGLE_CLIENT_ID;
   const googleClientSecret = process.env.GOOGLE_CLIENT_SECRET;
   const socialProviders =
@@ -35,7 +44,14 @@ export function createAuth(database: Db) {
     baseURL: getAuthBaseURL(),
     secret,
     database: mongodbAdapter(database),
-    trustedOrigins: [clientUrl],
+    trustedOrigins: clientOrigins,
+    // Cross-site deployments (separate client and API origins) need Secure,
+    // SameSite=None cookies over HTTPS. Local development stays on lax cookies.
+    advanced: {
+      defaultCookieAttributes: isProduction
+        ? { httpOnly: true, secure: true, sameSite: "none" }
+        : { httpOnly: true, secure: false, sameSite: "lax" },
+    },
     emailAndPassword: {
       enabled: true,
     },

@@ -1,8 +1,8 @@
-import express from "express";
+import express, { type NextFunction, type Request, type Response } from "express";
 import cors from "cors";
 import { toNodeHandler } from "better-auth/node";
 import type { Db } from "mongodb";
-import type { createAuth } from "./auth.js";
+import { getClientOrigins, type createAuth } from "./auth.js";
 import { createAuthMiddleware } from "./middleware/auth.js";
 import { createAdminRouter } from "./routes/admin.routes.js";
 import { createCatalogRouter } from "./routes/catalog.routes.js";
@@ -20,12 +20,20 @@ type Auth = ReturnType<typeof createAuth>;
 
 export function createApp(auth: Auth, database: Db) {
   const app = express();
-  const clientUrl = process.env.CLIENT_URL || "http://localhost:3000";
+  const allowedOrigins = getClientOrigins();
   const authorization = createAuthMiddleware(database);
 
   app.use(
     cors({
-      origin: clientUrl,
+      origin(origin, callback) {
+        // Allow same-origin/server-to-server requests with no Origin header.
+        if (!origin) {
+          callback(null, true);
+          return;
+        }
+        const normalized = origin.replace(/\/+$/, "");
+        callback(null, allowedOrigins.includes(normalized));
+      },
       credentials: true,
     }),
   );
@@ -52,6 +60,26 @@ export function createApp(auth: Auth, database: Db) {
     res.json({
       success: true,
       message: "CaterPro API is running",
+    });
+  });
+
+  app.use("/api", (_request: Request, response: Response) => {
+    response.status(404).json({ success: false, message: "API route not found" });
+  });
+
+  app.use((error: unknown, _request: Request, response: Response, next: NextFunction) => {
+    if (response.headersSent) {
+      next(error);
+      return;
+    }
+    const rawStatus = typeof error === "object" && error !== null && "status" in error
+      ? (error as { status?: unknown }).status
+      : undefined;
+    const status = typeof rawStatus === "number" && rawStatus >= 400 && rawStatus < 600 ? rawStatus : 500;
+    if (status >= 500) console.error("Unhandled API error:", error);
+    response.status(status).json({
+      success: false,
+      message: status === 400 ? "Invalid request body" : status === 413 ? "Request body is too large" : "Internal server error",
     });
   });
 

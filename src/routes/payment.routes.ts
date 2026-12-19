@@ -1,6 +1,7 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { ObjectId, type Db, type Filter } from "mongodb";
 import { Router, type Request, type Response } from "express";
+import { getClientOrigins } from "../auth.js";
 import type { AuthMiddleware } from "../middleware/auth.js";
 import { notifyUser } from "../notifications.js";
 import type { BookingRecord } from "../types/booking.js";
@@ -17,7 +18,7 @@ function apiPublicUrl() {
 }
 
 function clientUrl() {
-  return (process.env.CLIENT_URL || "http://localhost:3000").replace(/\/$/, "");
+  return getClientOrigins()[0];
 }
 
 function callbackSignature(tranId: string) {
