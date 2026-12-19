@@ -19,6 +19,11 @@ export type StoredAuthUser = {
   createdAt?: Date;
   banned?: boolean;
   banReason?: string | null;
+  businessName?: string;
+  businessDescription?: string;
+  businessPhone?: string;
+  businessAddress?: string;
+  businessImage?: string;
 };
 
 export function isUserRole(role: unknown): role is UserRole {

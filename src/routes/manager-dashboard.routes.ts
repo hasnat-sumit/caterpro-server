@@ -1,8 +1,9 @@
-import { type Db } from "mongodb";
+import { ObjectId, type Db } from "mongodb";
 import { Router } from "express";
 import type { AuthMiddleware } from "../middleware/auth.js";
 import type { BookingRecord } from "../types/booking.js";
 import type { CateringPackage } from "../types/catalog.js";
+import type { PaymentTransaction } from "../types/payment.js";
 import { objectIdFrom } from "./booking-utils.js";
 
 type ManagerBookingStats = {
@@ -38,7 +39,7 @@ export function createManagerDashboardRouter(database: Db, authorization: AuthMi
       return;
     }
 
-    const [totalCateringPackages, bookingStats] = await Promise.all([
+    const [totalCateringPackages, bookingStats, monthlyRevenue, statusDistribution, popularPackages] = await Promise.all([
       database.collection<CateringPackage>("cateringPackages").countDocuments({ managerId }),
       database.collection<BookingRecord>("bookings").aggregate<ManagerBookingStats>([
         { $match: { managerId } },
@@ -90,6 +91,34 @@ export function createManagerDashboardRouter(database: Db, authorization: AuthMi
           },
         },
       ]).toArray(),
+      database.collection<PaymentTransaction>("transactions").aggregate<{
+        _id: { year: number; month: number };
+        revenue: number;
+        successfulTransactions: number;
+      }>([
+        { $match: { managerId, status: "paid" } },
+        { $group: {
+          _id: { year: { $year: "$updatedAt" }, month: { $month: "$updatedAt" } },
+          revenue: { $sum: "$amount" },
+          successfulTransactions: { $sum: 1 },
+        } },
+        { $sort: { "_id.year": 1, "_id.month": 1 } },
+      ]).toArray(),
+      database.collection<BookingRecord>("bookings").aggregate<{ _id: string; count: number }>([
+        { $match: { managerId } },
+        { $group: { _id: "$status", count: { $sum: 1 } } },
+        { $sort: { count: -1 } },
+      ]).toArray(),
+      database.collection<BookingRecord>("bookings").aggregate<{
+        _id: ObjectId;
+        packageName: string;
+        bookingCount: number;
+      }>([
+        { $match: { managerId } },
+        { $group: { _id: "$packageId", packageName: { $first: "$package.name" }, bookingCount: { $sum: 1 } } },
+        { $sort: { bookingCount: -1, packageName: 1 } },
+        { $limit: 5 },
+      ]).toArray(),
     ]);
 
     const stats = bookingStats[0] ?? { _id: null, ...emptyStats };
@@ -104,6 +133,9 @@ export function createManagerDashboardRouter(database: Db, authorization: AuthMi
         completedAwaitingPayment: stats.completedAwaitingPayment,
         totalRevenueReceived: stats.totalRevenueReceived,
         successfulTransactions: stats.successfulTransactions,
+        monthlyRevenue: monthlyRevenue.map((item) => ({ year: item._id.year, month: item._id.month, revenue: item.revenue, successfulTransactions: item.successfulTransactions })),
+        statusDistribution: statusDistribution.map((item) => ({ status: item._id, count: item.count })),
+        popularPackages: popularPackages.map((item) => ({ packageId: item._id.toHexString(), packageName: item.packageName, bookingCount: item.bookingCount })),
       },
     });
   });

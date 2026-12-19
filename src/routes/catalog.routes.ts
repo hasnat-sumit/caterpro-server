@@ -1,6 +1,7 @@
 import { ObjectId, type Db, type Filter, type Sort } from "mongodb";
 import { Router } from "express";
 import type { CateringCategory, CateringPackage } from "../types/catalog.js";
+import type { BookingRecord } from "../types/booking.js";
 import { serializePackageList } from "./package-serialization.js";
 
 const DEFAULT_PAGE_SIZE = 12;
@@ -61,7 +62,14 @@ export function createCatalogRouter(database: Db) {
     }
 
     const limit = Math.min(requestedLimit, MAX_PAGE_SIZE);
-    const filter: Filter<CateringPackage> = { isPublished: true };
+    const inactiveManagers = await database.collection("user")
+      .find({ role: "catering_manager", banned: true })
+      .project<{ _id: ObjectId }>({ _id: 1 })
+      .toArray();
+    const filter: Filter<CateringPackage> = {
+      isPublished: true,
+      managerId: { $nin: inactiveManagers.map((manager) => manager._id) },
+    };
     if (typeof search === "string" && search.trim()) {
       filter.name = { $regex: escapeRegex(search.trim()), $options: "i" };
     }
@@ -109,8 +117,35 @@ export function createCatalogRouter(database: Db) {
       response.status(404).json({ success: false, message: "Package not found" });
       return;
     }
+    const activeManager = await database.collection("user").findOne({
+      _id: item.managerId,
+      role: "catering_manager",
+      banned: { $ne: true },
+    }, { projection: { _id: 1 } });
+    if (!activeManager) {
+      response.status(404).json({ success: false, message: "Package not found" });
+      return;
+    }
     const [serialized] = await serializePackageList(database, [item]);
-    response.json({ success: true, package: serialized });
+    const reviews = await database.collection<BookingRecord>("bookings")
+      .find({ packageId: item._id, "review.rating": { $gte: 1 } })
+      .sort({ "review.createdAt": -1 })
+      .limit(20)
+      .project({ customerName: 1, review: 1 })
+      .toArray();
+    const reviewItems = reviews.flatMap((booking) => booking.review
+      ? [{ customerName: booking.customerName, ...booking.review }]
+      : []);
+    const ratingTotal = reviewItems.reduce((total, review) => total + review.rating, 0);
+    response.json({
+      success: true,
+      package: serialized,
+      reviews: reviewItems,
+      reviewSummary: {
+        count: reviewItems.length,
+        averageRating: reviewItems.length ? ratingTotal / reviewItems.length : 0,
+      },
+    });
   });
 
   return router;

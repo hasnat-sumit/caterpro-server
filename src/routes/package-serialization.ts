@@ -30,7 +30,16 @@ export async function serializePackageList(database: Db, packages: CateringPacka
         ? { id: category._id.toHexString(), name: category.name, slug: category.slug }
         : null,
       manager: manager
-        ? { id: item.managerId.toHexString(), name: manager.name ?? "Catering Manager", image: manager.image ?? null }
+        ? {
+            id: item.managerId.toHexString(),
+            name: manager.name ?? "Catering Manager",
+            image: manager.image ?? null,
+            businessName: manager.businessName ?? "",
+            businessDescription: manager.businessDescription ?? "",
+            businessPhone: manager.businessPhone ?? "",
+            businessAddress: manager.businessAddress ?? "",
+            businessImage: manager.businessImage ?? "",
+          }
         : null,
     };
   });

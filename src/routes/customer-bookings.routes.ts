@@ -19,6 +19,39 @@ export function createCustomerBookingsRouter(database: Db, authorization: AuthMi
 
   router.use(authorization.requireAuth, authorization.requireRole("customer"));
 
+  router.get("/dashboard/summary", async (request, response) => {
+    const customerId = objectIdFrom(request.authUser!.id);
+    if (!customerId) {
+      response.status(401).json({ success: false, message: "Invalid authenticated user" });
+      return;
+    }
+    const [aggregated, recentBookings] = await Promise.all([
+      bookings.aggregate<{
+        totalBookings: number;
+        pendingRequests: number;
+        confirmedBookings: number;
+        completedEvents: number;
+        totalAmountPaid: number;
+      }>([
+        { $match: { customerId } },
+        { $group: {
+          _id: null,
+          totalBookings: { $sum: 1 },
+          pendingRequests: { $sum: { $cond: [{ $eq: ["$status", "pending"] }, 1, 0] } },
+          confirmedBookings: { $sum: { $cond: [{ $in: ["$status", ["confirmed", "preparation", "in_progress"]] }, 1, 0] } },
+          completedEvents: { $sum: { $cond: [{ $eq: ["$status", "completed"] }, 1, 0] } },
+          totalAmountPaid: { $sum: { $cond: [{ $eq: ["$paymentStatus", "paid"] }, "$totalAmount", 0] } },
+        } },
+      ]).toArray(),
+      bookings.find({ customerId }).sort({ createdAt: -1 }).limit(5).toArray(),
+    ]);
+    response.json({
+      success: true,
+      stats: aggregated[0] ?? { totalBookings: 0, pendingRequests: 0, confirmedBookings: 0, completedEvents: 0, totalAmountPaid: 0 },
+      recentBookings: recentBookings.map(serializeBooking),
+    });
+  });
+
   router.post("/", async (request, response) => {
     const customer = request.authUser!;
     const customerId = objectIdFrom(customer.id);
@@ -59,6 +92,15 @@ export function createCustomerBookingsRouter(database: Db, authorization: AuthMi
       isPublished: true,
     });
     if (!packageItem) {
+      response.status(404).json({ success: false, message: "Catering package not found" });
+      return;
+    }
+    const activeManager = await database.collection("user").findOne({
+      _id: packageItem.managerId,
+      role: "catering_manager",
+      banned: { $ne: true },
+    }, { projection: { _id: 1 } });
+    if (!activeManager) {
       response.status(404).json({ success: false, message: "Catering package not found" });
       return;
     }
@@ -144,6 +186,33 @@ export function createCustomerBookingsRouter(database: Db, authorization: AuthMi
       return;
     }
     response.json({ success: true, booking: serializeBooking(booking) });
+  });
+
+  router.post("/:bookingId/review", async (request, response) => {
+    const bookingId = objectIdFrom(String(request.params.bookingId));
+    const customerId = objectIdFrom(request.authUser!.id);
+    const { rating, comment } = request.body ?? {};
+    if (!bookingId || !customerId || typeof rating !== "number" || !Number.isInteger(rating) || rating < 1 || rating > 5 || typeof comment !== "string" || comment.trim().length < 10 || comment.length > 1000) {
+      response.status(400).json({ success: false, message: "Provide a 1–5 star rating and a review between 10 and 1000 characters" });
+      return;
+    }
+    const review = { rating, comment: comment.trim(), createdAt: new Date() };
+    const result = await bookings.updateOne(
+      { _id: bookingId, customerId, status: "completed", review: { $exists: false } },
+      { $set: { review, updatedAt: new Date() } },
+    );
+    if (!result.modifiedCount) {
+      const booking = await bookings.findOne({ _id: bookingId, customerId }, { projection: { status: 1, review: 1 } });
+      if (!booking) {
+        response.status(404).json({ success: false, message: "Booking not found" });
+      } else if (booking.status !== "completed") {
+        response.status(409).json({ success: false, message: "Reviews are available after event completion" });
+      } else {
+        response.status(409).json({ success: false, message: "A review has already been submitted for this booking" });
+      }
+      return;
+    }
+    response.status(201).json({ success: true, review });
   });
 
   router.patch("/:bookingId/cancel", async (request, response) => {

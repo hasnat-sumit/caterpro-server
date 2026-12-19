@@ -40,6 +40,15 @@ export function createAuth(database: Db) {
       enabled: true,
     },
     socialProviders,
+    user: {
+      additionalFields: {
+        businessName: { type: "string", required: false, input: false },
+        businessDescription: { type: "string", required: false, input: false },
+        businessPhone: { type: "string", required: false, input: false },
+        businessAddress: { type: "string", required: false, input: false },
+        businessImage: { type: "string", required: false, input: false },
+      },
+    },
     plugins: [
       admin({
         defaultRole: "customer",

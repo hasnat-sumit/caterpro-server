@@ -21,6 +21,12 @@ export type BookingStatusChange = {
   changedAt: Date;
 };
 
+export type BookingReview = {
+  rating: number;
+  comment: string;
+  createdAt: Date;
+};
+
 export type BookingPackageSnapshot = {
   name: string;
   description: string;
@@ -48,6 +54,8 @@ export type BookingRecord = {
   totalAmount: number;
   status: BookingStatus;
   paymentStatus: PaymentStatus;
+  paymentAttemptId?: string;
+  review?: BookingReview;
   statusHistory: BookingStatusChange[];
   createdAt: Date;
   updatedAt: Date;

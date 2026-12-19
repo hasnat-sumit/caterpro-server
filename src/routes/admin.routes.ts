@@ -1,10 +1,11 @@
-import { ObjectId, type Db } from "mongodb";
+import { ObjectId, type Db, type Filter } from "mongodb";
 import { Router } from "express";
 import { userIdFilter } from "../db/userIds.js";
 import type { AuthMiddleware } from "../middleware/auth.js";
 import type { CateringCategory, CateringPackage } from "../types/catalog.js";
 import type { StoredAuthUser } from "../types/auth.js";
-import type { BookingRecord } from "../types/booking.js";
+import type { BookingRecord, BookingStatus, PaymentStatus } from "../types/booking.js";
+import type { PaymentTransaction } from "../types/payment.js";
 import { serializeBooking } from "./booking-utils.js";
 import { serializePackageList } from "./package-serialization.js";
 
@@ -17,6 +18,10 @@ function categorySlug(name: string): string {
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "");
+}
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function isHttpUrl(value: string): boolean {
@@ -52,6 +57,90 @@ function parseCategoryInput(value: unknown, partial: boolean) {
 
 export function createAdminRouter(database: Db, middleware: AuthMiddleware) {
   const router = Router();
+
+  router.get(
+    "/customers",
+    middleware.requireAuth,
+    middleware.requireRole("admin"),
+    async (request, response) => {
+      const search = typeof request.query.search === "string" ? request.query.search.trim() : "";
+      if (search.length > 100) {
+        response.status(400).json({ success: false, message: "Search text is too long" });
+        return;
+      }
+      const filter: Filter<StoredAuthUser> = { role: "customer" };
+      if (search) {
+        const pattern = new RegExp(escapeRegex(search), "i");
+        filter.$or = [{ name: pattern }, { email: pattern }];
+      }
+      const customers = await database.collection<StoredAuthUser>("user")
+        .find(filter)
+        .project({ _id: 1, id: 1, name: 1, email: 1, image: 1, createdAt: 1 })
+        .sort({ createdAt: -1 })
+        .limit(100)
+        .toArray();
+      const customerIds = customers
+        .map((customer) => customer._id instanceof ObjectId
+          ? customer._id
+          : ObjectId.isValid(String(customer._id)) ? new ObjectId(String(customer._id)) : null)
+        .filter((id): id is ObjectId => id !== null);
+      let bookingCounts: { _id: ObjectId; count: number }[] = [];
+      if (customerIds.length) {
+        bookingCounts = await database.collection<BookingRecord>("bookings").aggregate<{ _id: ObjectId; count: number }>([
+          { $match: { customerId: { $in: customerIds } } },
+          { $group: { _id: "$customerId", count: { $sum: 1 } } },
+        ]).toArray();
+      }
+      const counts = new Map(bookingCounts.map((entry) => [entry._id.toHexString(), entry.count]));
+      response.json({
+        success: true,
+        customers: customers.map((customer) => {
+          const id = customer.id ?? String(customer._id);
+          const key = ObjectId.isValid(id) ? new ObjectId(id).toHexString() : id;
+          return {
+            id,
+            name: customer.name ?? "",
+            email: customer.email ?? "",
+            image: customer.image ?? null,
+            createdAt: customer.createdAt ?? null,
+            bookingCount: counts.get(key) ?? 0,
+          };
+        }),
+      });
+    },
+  );
+
+  router.get(
+    "/customers/:customerId",
+    middleware.requireAuth,
+    middleware.requireRole("admin"),
+    async (request, response) => {
+      const customerId = String(request.params.customerId);
+      const customer = await database.collection<StoredAuthUser>("user").findOne(
+        userIdFilter(customerId),
+        { projection: { _id: 1, id: 1, name: 1, email: 1, image: 1, createdAt: 1, role: 1 } },
+      );
+      if (!customer || customer.role !== "customer") {
+        response.status(404).json({ success: false, message: "Customer not found" });
+        return;
+      }
+      const customerObjectId = ObjectId.isValid(customerId) ? new ObjectId(customerId) : null;
+      const bookings = customerObjectId
+        ? await database.collection<BookingRecord>("bookings").find({ customerId: customerObjectId }).sort({ createdAt: -1 }).toArray()
+        : [];
+      response.json({
+        success: true,
+        customer: {
+          id: customer.id ?? String(customer._id),
+          name: customer.name ?? "",
+          email: customer.email ?? "",
+          image: customer.image ?? null,
+          createdAt: customer.createdAt ?? null,
+        },
+        bookings: bookings.map(serializeBooking),
+      });
+    },
+  );
 
   router.get(
     "/managers",
@@ -195,14 +284,14 @@ export function createAdminRouter(database: Db, middleware: AuthMiddleware) {
     middleware.requireRole("admin"),
     async (_request, response) => {
       const users = database.collection<StoredAuthUser>("user");
-      const [totalRegisteredCustomers, totalCateringManagers, totalCateringPackages, bookingStats] = await Promise.all([
+      const [totalRegisteredCustomers, totalCateringManagers, totalCateringPackages, bookingStats, revenueStats, monthlyRevenue, statusDistribution, popularPackages] = await Promise.all([
         users.countDocuments({ role: "customer" }),
         users.countDocuments({ role: "catering_manager" }),
         database.collection<CateringPackage>("cateringPackages").countDocuments(),
         database.collection("bookings").aggregate<{
           totalBookings: number;
           totalCompletedEvents: number;
-          totalRevenueReceived: number;
+          completedAwaitingPayment: number;
         }>([
           {
             $group: {
@@ -211,20 +300,43 @@ export function createAdminRouter(database: Db, middleware: AuthMiddleware) {
               totalCompletedEvents: {
                 $sum: { $cond: [{ $eq: ["$status", "completed"] }, 1, 0] },
               },
-              totalRevenueReceived: {
-                $sum: {
-                  $cond: [
-                    { $eq: ["$paymentStatus", "paid"] },
-                    "$totalAmount",
-                    0,
-                  ],
-                },
+              completedAwaitingPayment: {
+                $sum: { $cond: [{ $and: [{ $eq: ["$status", "completed"] }, { $ne: ["$paymentStatus", "paid"] }] }, 1, 0] },
               },
             },
           },
         ]).toArray(),
+        database.collection<PaymentTransaction>("transactions").aggregate<{
+          totalRevenueReceived: number;
+          successfulTransactions: number;
+        }>([
+          { $match: { status: "paid" } },
+          { $group: { _id: null, totalRevenueReceived: { $sum: "$amount" }, successfulTransactions: { $sum: 1 } } },
+        ]).toArray(),
+        database.collection<PaymentTransaction>("transactions").aggregate<{
+          _id: { year: number; month: number };
+          revenue: number;
+        }>([
+          { $match: { status: "paid" } },
+          { $group: { _id: { year: { $year: "$updatedAt" }, month: { $month: "$updatedAt" } }, revenue: { $sum: "$amount" } } },
+          { $sort: { "_id.year": 1, "_id.month": 1 } },
+        ]).toArray(),
+        database.collection<BookingRecord>("bookings").aggregate<{ _id: string; count: number }>([
+          { $group: { _id: "$status", count: { $sum: 1 } } },
+          { $sort: { count: -1 } },
+        ]).toArray(),
+        database.collection<BookingRecord>("bookings").aggregate<{
+          _id: ObjectId;
+          packageName: string;
+          bookingCount: number;
+        }>([
+          { $group: { _id: "$packageId", packageName: { $first: "$package.name" }, bookingCount: { $sum: 1 } } },
+          { $sort: { bookingCount: -1, packageName: 1 } },
+          { $limit: 5 },
+        ]).toArray(),
       ]);
       const stats = bookingStats[0];
+      const revenue = revenueStats[0];
 
       response.json({
         success: true,
@@ -234,9 +346,180 @@ export function createAdminRouter(database: Db, middleware: AuthMiddleware) {
           totalCateringPackages,
           totalBookings: stats?.totalBookings ?? 0,
           totalCompletedEvents: stats?.totalCompletedEvents ?? 0,
-          totalRevenueReceived: stats?.totalRevenueReceived ?? 0,
+          totalRevenueReceived: revenue?.totalRevenueReceived ?? 0,
+          successfulTransactions: revenue?.successfulTransactions ?? 0,
+          completedAwaitingPayment: stats?.completedAwaitingPayment ?? 0,
+          monthlyRevenue: monthlyRevenue.map((item) => ({ year: item._id.year, month: item._id.month, revenue: item.revenue })),
+          statusDistribution: statusDistribution.map((item) => ({ status: item._id, count: item.count })),
+          popularPackages: popularPackages.map((item) => ({ packageId: item._id.toHexString(), packageName: item.packageName, bookingCount: item.bookingCount })),
         },
       });
+    },
+  );
+
+  router.get(
+    "/packages",
+    middleware.requireAuth,
+    middleware.requireRole("admin"),
+    async (request, response) => {
+      const search = typeof request.query.search === "string" ? request.query.search.trim() : "";
+      const categoryId = typeof request.query.categoryId === "string" ? request.query.categoryId : "";
+      const managerId = typeof request.query.managerId === "string" ? request.query.managerId : "";
+      const published = typeof request.query.published === "string" ? request.query.published : "";
+      if (search.length > 100 || (categoryId && !ObjectId.isValid(categoryId)) || (managerId && !ObjectId.isValid(managerId)) || (published && published !== "true" && published !== "false")) {
+        response.status(400).json({ success: false, message: "Invalid package filters" });
+        return;
+      }
+      const filter: Filter<CateringPackage> = {};
+      if (search) filter.name = { $regex: escapeRegex(search), $options: "i" };
+      if (categoryId) filter.categoryId = new ObjectId(categoryId);
+      if (managerId) filter.managerId = new ObjectId(managerId);
+      if (published) filter.isPublished = published === "true";
+      const packages = await database.collection<CateringPackage>("cateringPackages")
+        .find(filter).sort({ createdAt: -1 }).limit(100).toArray();
+      response.json({ success: true, packages: await serializePackageList(database, packages) });
+    },
+  );
+
+  router.patch(
+    "/packages/:packageId",
+    middleware.requireAuth,
+    middleware.requireRole("admin"),
+    async (request, response) => {
+      const packageId = String(request.params.packageId);
+      if (!ObjectId.isValid(packageId) || !isRecord(request.body)) {
+        response.status(404).json({ success: false, message: "Package not found" });
+        return;
+      }
+      const updates: Partial<Pick<CateringPackage, "name" | "description" | "pricePerPerson" | "images" | "isPublished">> = {};
+      const body = request.body;
+      if (Object.hasOwn(body, "name")) {
+        if (typeof body.name !== "string" || body.name.trim().length < 3 || body.name.length > 100) {
+          response.status(400).json({ success: false, message: "Package name must be between 3 and 100 characters" });
+          return;
+        }
+        updates.name = body.name.trim();
+      }
+      if (Object.hasOwn(body, "description")) {
+        if (typeof body.description !== "string" || body.description.trim().length < 10 || body.description.length > 3000) {
+          response.status(400).json({ success: false, message: "Package description must be between 10 and 3000 characters" });
+          return;
+        }
+        updates.description = body.description.trim();
+      }
+      if (Object.hasOwn(body, "pricePerPerson")) {
+        if (typeof body.pricePerPerson !== "number" || !Number.isSafeInteger(body.pricePerPerson) || body.pricePerPerson < 1 || body.pricePerPerson > 10000000) {
+          response.status(400).json({ success: false, message: "Invalid price per person" });
+          return;
+        }
+        updates.pricePerPerson = body.pricePerPerson;
+      }
+      if (Object.hasOwn(body, "images")) {
+        if (!Array.isArray(body.images) || body.images.length < 1 || body.images.length > 8 || !body.images.every((image) => typeof image === "string" && isHttpUrl(image))) {
+          response.status(400).json({ success: false, message: "Package images must contain 1 to 8 valid URLs" });
+          return;
+        }
+        updates.images = body.images as string[];
+      }
+      if (Object.hasOwn(body, "isPublished")) {
+        if (typeof body.isPublished !== "boolean") {
+          response.status(400).json({ success: false, message: "isPublished must be a boolean" });
+          return;
+        }
+        updates.isPublished = body.isPublished;
+      }
+      if (!Object.keys(updates).length) {
+        response.status(400).json({ success: false, message: "No valid package changes provided" });
+        return;
+      }
+      const id = new ObjectId(packageId);
+      const result = await database.collection<CateringPackage>("cateringPackages").updateOne(
+        { _id: id },
+        { $set: { ...updates, updatedAt: new Date() } },
+      );
+      if (!result.matchedCount) {
+        response.status(404).json({ success: false, message: "Package not found" });
+        return;
+      }
+      const updated = await database.collection<CateringPackage>("cateringPackages").findOne({ _id: id });
+      const [serialized] = await serializePackageList(database, updated ? [updated] : []);
+      response.json({ success: true, package: serialized ?? null });
+    },
+  );
+
+  router.delete(
+    "/packages/:packageId",
+    middleware.requireAuth,
+    middleware.requireRole("admin"),
+    async (request, response) => {
+      const packageId = String(request.params.packageId);
+      if (!ObjectId.isValid(packageId)) {
+        response.status(404).json({ success: false, message: "Package not found" });
+        return;
+      }
+      const id = new ObjectId(packageId);
+      const packages = database.collection<CateringPackage>("cateringPackages");
+      if (!await packages.findOne({ _id: id }, { projection: { _id: 1 } })) {
+        response.status(404).json({ success: false, message: "Package not found" });
+        return;
+      }
+      const hasBookings = await database.collection<BookingRecord>("bookings").countDocuments({ packageId: id });
+      if (hasBookings) {
+        await packages.updateOne({ _id: id }, { $set: { isPublished: false, updatedAt: new Date() } });
+        response.json({ success: true, archived: true });
+      } else {
+        await packages.deleteOne({ _id: id });
+        response.json({ success: true, archived: false });
+      }
+    },
+  );
+
+  router.get(
+    "/bookings",
+    middleware.requireAuth,
+    middleware.requireRole("admin"),
+    async (request, response) => {
+      const search = typeof request.query.search === "string" ? request.query.search.trim() : "";
+      const managerId = typeof request.query.managerId === "string" ? request.query.managerId : "";
+      const status = typeof request.query.status === "string" ? request.query.status : "";
+      const paymentStatus = typeof request.query.paymentStatus === "string" ? request.query.paymentStatus : "";
+      const eventDate = typeof request.query.eventDate === "string" ? request.query.eventDate : "";
+      if (
+        search.length > 100 || (managerId && !ObjectId.isValid(managerId)) ||
+        (status && !["pending", "confirmed", "rejected", "preparation", "in_progress", "completed", "cancelled"].includes(status)) ||
+        (paymentStatus && !["pending", "paid", "failed", "refunded"].includes(paymentStatus)) ||
+        (eventDate && !/^\d{4}-\d{2}-\d{2}$/.test(eventDate))
+      ) {
+        response.status(400).json({ success: false, message: "Invalid booking filters" });
+        return;
+      }
+      const filter: Filter<BookingRecord> = {};
+      if (search) filter.customerName = { $regex: escapeRegex(search), $options: "i" };
+      if (managerId) filter.managerId = new ObjectId(managerId);
+      if (status) filter.status = status as BookingStatus;
+      if (paymentStatus) filter.paymentStatus = paymentStatus as PaymentStatus;
+      if (eventDate) filter.eventDate = eventDate;
+      const bookings = await database.collection<BookingRecord>("bookings").find(filter).sort({ eventDate: -1 }).limit(200).toArray();
+      response.json({ success: true, bookings: bookings.map(serializeBooking) });
+    },
+  );
+
+  router.get(
+    "/bookings/:bookingId",
+    middleware.requireAuth,
+    middleware.requireRole("admin"),
+    async (request, response) => {
+      const bookingId = String(request.params.bookingId);
+      if (!ObjectId.isValid(bookingId)) {
+        response.status(404).json({ success: false, message: "Booking not found" });
+        return;
+      }
+      const booking = await database.collection<BookingRecord>("bookings").findOne({ _id: new ObjectId(bookingId) });
+      if (!booking) {
+        response.status(404).json({ success: false, message: "Booking not found" });
+        return;
+      }
+      response.json({ success: true, booking: serializeBooking(booking) });
     },
   );
 
@@ -256,20 +539,17 @@ export function createAdminRouter(database: Db, middleware: AuthMiddleware) {
         return;
       }
 
-      if (requestedRole !== "catering_manager") {
-        response.status(403).json({
-          success: false,
-          message: "Only catering_manager promotion is permitted",
-        });
+      if (requestedRole !== "admin" && requestedRole !== "catering_manager") {
+        response.status(400).json({ success: false, message: "Role must be admin or catering_manager" });
         return;
       }
 
       const users = database.collection<StoredAuthUser>("user");
       const result = await users.updateOne(
         {
-          $and: [userIdFilter(targetUserId), { role: { $ne: "admin" } }],
+          $and: [userIdFilter(targetUserId), { role: "customer" }],
         },
-        { $set: { role: "catering_manager" } },
+        { $set: { role: requestedRole, updatedAt: new Date() } },
       );
 
       if (result.matchedCount === 0) {
@@ -279,7 +559,7 @@ export function createAdminRouter(database: Db, middleware: AuthMiddleware) {
         response.status(targetExists ? 403 : 404).json({
           success: false,
           message: targetExists
-            ? "Administrator roles cannot be changed through this endpoint"
+            ? "Only customer accounts can be promoted through this endpoint"
             : "User not found",
         });
         return;
@@ -288,7 +568,7 @@ export function createAdminRouter(database: Db, middleware: AuthMiddleware) {
       response.json({
         success: true,
         userId: targetUserId,
-        role: "catering_manager",
+        role: requestedRole,
       });
     },
   );
