@@ -103,6 +103,29 @@ export function createCatalogRouter(database: Db) {
     });
   });
 
+  router.get("/testimonials", async (_request, response) => {
+    const reviewed = await database
+      .collection<BookingRecord>("bookings")
+      .find({ "review.rating": { $gte: 4 } })
+      .sort({ "review.createdAt": -1 })
+      .limit(24)
+      .project({ customerName: 1, package: { name: 1, categoryName: 1 }, review: 1 })
+      .toArray();
+    const testimonials = reviewed.flatMap((booking) =>
+      booking.review
+        ? [{
+            customerName: booking.customerName,
+            rating: booking.review.rating,
+            comment: booking.review.comment,
+            createdAt: booking.review.createdAt,
+            packageName: booking.package?.name ?? "",
+            categoryName: booking.package?.categoryName ?? null,
+          }]
+        : [],
+    ).slice(0, 6);
+    response.json({ success: true, testimonials });
+  });
+
   router.get("/:packageId", async (request, response) => {
     const packageId = String(request.params.packageId);
     if (!ObjectId.isValid(packageId)) {
