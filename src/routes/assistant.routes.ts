@@ -61,7 +61,40 @@ export function createAssistantRouter(database: Db) {
     const apiKey = process.env.GEMINI_API_KEY;
     const model = process.env.GEMINI_MODEL;
     if (!apiKey || !model) {
-      response.status(503).json({ success: false, message: "CaterPro Assistant needs a server-side Gemini API key and model configuration" });
+      // Keep the assistant useful even before a Gemini key is configured by
+      // answering from the live catalog with transparent, grounded guidance.
+      const fallbackLines: string[] = [];
+      if (recommendations.length > 0) {
+        fallbackLines.push(
+          `I found ${recommendations.length} published catering package${recommendations.length === 1 ? "" : "s"} that fit your event details. Compare the cards below for per-guest pricing, minimum guests, and menu highlights.`,
+        );
+      } else {
+        fallbackLines.push(
+          "I couldn't find a published catering package matching those event details. Try adjusting your guest count or budget, or browse the full catalog to see every available menu.",
+        );
+      }
+      if (typeof guestCount === "number" || typeof budget === "number") {
+        const details: string[] = [];
+        if (typeof guestCount === "number") details.push(`${guestCount} guests`);
+        if (typeof budget === "number") details.push(`a budget of BDT ${budget}`);
+        fallbackLines.push(`I used ${details.join(" and ")} to filter the current catalog.`);
+      }
+      const lowerQuestion = question.toLowerCase();
+      if (/(pay|payment|sslcommerz|after service)/.test(lowerQuestion)) {
+        fallbackLines.push(
+          "CaterPro is pay-after-service: you choose a package, send a booking request, the catering team confirms and completes the event, and then you pay securely online through SSLCommerz from your booking details.",
+        );
+      } else if (/(book|booking|request|cancel)/.test(lowerQuestion)) {
+        fallbackLines.push(
+          "To book, open a package, choose “Book this package”, and share your event date, location, and guest count. Your request stays pending until the catering team confirms it, and pending requests can be cancelled from your dashboard.",
+        );
+      }
+      response.json({
+        success: true,
+        message: fallbackLines.join("\n\n"),
+        recommendations,
+        groundedFallback: true,
+      });
       return;
     }
 
