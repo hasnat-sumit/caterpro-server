@@ -3,6 +3,7 @@ import { Router } from "express";
 import type { AuthMiddleware } from "../middleware/auth.js";
 import type { CateringCategory, CateringPackage } from "../types/catalog.js";
 import type { BookingRecord, BookingStatusChange } from "../types/booking.js";
+import { notifyUser } from "../notifications.js";
 import { objectIdFrom, parseEventDate, serializeBooking } from "./booking-utils.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -160,6 +161,21 @@ export function createCustomerBookingsRouter(database: Db, authorization: AuthMi
     };
 
     await bookings.insertOne(booking);
+    const newBookingId = booking._id.toHexString();
+    await Promise.all([
+      notifyUser(database, booking.managerId, {
+        type: "booking",
+        title: "New booking request",
+        message: `${booking.customerName} requested ${booking.package.name} for ${booking.guestCount} guests.`,
+        link: "/dashboard/manager/bookings",
+      }),
+      notifyUser(database, booking.customerId, {
+        type: "booking",
+        title: "Booking request submitted",
+        message: `We sent your request for ${booking.package.name} to the catering team.`,
+        link: `/dashboard/customer/bookings/${newBookingId}`,
+      }),
+    ]);
     response.status(201).json({ success: true, booking: serializeBooking(booking) });
   });
 
@@ -202,7 +218,7 @@ export function createCustomerBookingsRouter(database: Db, authorization: AuthMi
       { $set: { review, updatedAt: new Date() } },
     );
     if (!result.modifiedCount) {
-      const booking = await bookings.findOne({ _id: bookingId, customerId }, { projection: { status: 1, review: 1 } });
+      const booking = await bookings.findOne({ _id: bookingId, customerId }, { projection: { status: 1, review: 1, managerId: 1, package: 1 } });
       if (!booking) {
         response.status(404).json({ success: false, message: "Booking not found" });
       } else if (booking.status !== "completed") {
@@ -211,6 +227,17 @@ export function createCustomerBookingsRouter(database: Db, authorization: AuthMi
         response.status(409).json({ success: false, message: "A review has already been submitted for this booking" });
       }
       return;
+    }
+    if (result.modifiedCount) {
+      const reviewed = await bookings.findOne({ _id: bookingId, customerId }, { projection: { managerId: 1, package: 1 } });
+      if (reviewed) {
+        await notifyUser(database, reviewed.managerId, {
+          type: "review",
+          title: "New customer review",
+          message: `${reviewed.package.name} received a ${rating}-star review.`,
+          link: "/dashboard/manager",
+        });
+      }
     }
     response.status(201).json({ success: true, review });
   });
@@ -257,6 +284,14 @@ export function createCustomerBookingsRouter(database: Db, authorization: AuthMi
     }
 
     const cancelled = await bookings.findOne({ _id: bookingId, customerId });
+    if (cancelled) {
+      await notifyUser(database, cancelled.managerId, {
+        type: "booking",
+        title: "Booking request cancelled",
+        message: `${cancelled.customerName} cancelled the pending request for ${cancelled.package.name}.`,
+        link: "/dashboard/manager/bookings",
+      });
+    }
     response.json({ success: true, booking: cancelled ? serializeBooking(cancelled) : null });
   });
 

@@ -2,6 +2,7 @@ import { type Db } from "mongodb";
 import { Router } from "express";
 import type { AuthMiddleware } from "../middleware/auth.js";
 import type { BookingRecord, BookingStatus, BookingStatusChange } from "../types/booking.js";
+import { notifyUser } from "../notifications.js";
 import { objectIdFrom, serializeBooking } from "./booking-utils.js";
 
 const allowedTransitions: Partial<Record<BookingStatus, BookingStatus[]>> = {
@@ -95,6 +96,23 @@ export function createManagerBookingsRouter(database: Db, authorization: AuthMid
     }
 
     const updated = await bookings.findOne({ _id: bookingId, managerId });
+    if (updated) {
+      const statusMessages: Record<BookingStatus, string> = {
+        pending: "Your booking request is pending review.",
+        confirmed: "Your booking has been confirmed by the catering team.",
+        rejected: "The catering team could not accept this booking request.",
+        preparation: "The catering team has started preparing for your event.",
+        in_progress: "Your catering service is now in progress.",
+        completed: "Your event is complete. Payment is now available in your dashboard.",
+        cancelled: "Your booking has been cancelled.",
+      };
+      await notifyUser(database, updated.customerId, {
+        type: "booking",
+        title: `Booking ${nextStatus.replace("_", " ")}`,
+        message: `${updated.package.name}: ${statusMessages[nextStatus]}`,
+        link: `/dashboard/customer/bookings/${bookingId.toHexString()}`,
+      });
+    }
     response.json({ success: true, booking: updated ? serializeBooking(updated) : null });
   });
 

@@ -2,6 +2,7 @@ import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { ObjectId, type Db, type Filter } from "mongodb";
 import { Router, type Request, type Response } from "express";
 import type { AuthMiddleware } from "../middleware/auth.js";
+import { notifyUser } from "../notifications.js";
 import type { BookingRecord } from "../types/booking.js";
 import type { PaymentTransaction, TransactionStatus } from "../types/payment.js";
 
@@ -239,6 +240,20 @@ export function createPaymentRouter(database: Db, authorization: AuthMiddleware)
         updatedAt: new Date(),
       },
     });
+    await Promise.all([
+      notifyUser(database, transaction.customerId, {
+        type: "payment",
+        title: "Payment confirmed",
+        message: `Your payment of BDT ${transaction.amount} was verified successfully. Thank you!`,
+        link: `/dashboard/customer/bookings/${transaction.bookingId.toHexString()}`,
+      }),
+      notifyUser(database, transaction.managerId, {
+        type: "payment",
+        title: "Payment received",
+        message: `${transaction.customerName} paid BDT ${transaction.amount} for a completed booking.`,
+        link: "/dashboard/manager/payments",
+      }),
+    ]);
     return { ok: true, tranId, bookingId: transaction.bookingId.toHexString(), message: "Payment verified" };
   }
 
@@ -271,8 +286,16 @@ export function createPaymentRouter(database: Db, authorization: AuthMiddleware)
     }
     const transaction = tranId ? await transactions.findOne({ tranId, status: "pending" }) : null;
     if (transaction) {
-      await transactions.updateOne({ tranId, status: "pending" }, { $set: { status: "failed", updatedAt: new Date() } });
-      await bookings.updateOne({ _id: transaction.bookingId, paymentAttemptId: tranId }, { $unset: { paymentAttemptId: "" }, $set: { paymentStatus: "failed", updatedAt: new Date() } });
+      await Promise.all([
+        transactions.updateOne({ tranId, status: "pending" }, { $set: { status: "failed", updatedAt: new Date() } }),
+        bookings.updateOne({ _id: transaction.bookingId, paymentAttemptId: tranId }, { $unset: { paymentAttemptId: "" }, $set: { paymentStatus: "failed", updatedAt: new Date() } }),
+        notifyUser(database, transaction.customerId, {
+          type: "payment",
+          title: "Payment not completed",
+          message: "Your payment was not completed. You can try again from your booking details.",
+          link: `/dashboard/customer/bookings/${transaction.bookingId.toHexString()}`,
+        }),
+      ]);
     }
     response.redirect(303, `${clientUrl()}/dashboard/customer/bookings?payment=failed`);
   });
@@ -285,8 +308,16 @@ export function createPaymentRouter(database: Db, authorization: AuthMiddleware)
     }
     const transaction = tranId ? await transactions.findOne({ tranId, status: "pending" }) : null;
     if (transaction) {
-      await transactions.updateOne({ tranId, status: "pending" }, { $set: { status: "failed", updatedAt: new Date() } });
-      await bookings.updateOne({ _id: transaction.bookingId, paymentAttemptId: tranId }, { $unset: { paymentAttemptId: "" }, $set: { paymentStatus: "failed", updatedAt: new Date() } });
+      await Promise.all([
+        transactions.updateOne({ tranId, status: "pending" }, { $set: { status: "failed", updatedAt: new Date() } }),
+        bookings.updateOne({ _id: transaction.bookingId, paymentAttemptId: tranId }, { $unset: { paymentAttemptId: "" }, $set: { paymentStatus: "failed", updatedAt: new Date() } }),
+        notifyUser(database, transaction.customerId, {
+          type: "payment",
+          title: "Payment cancelled",
+          message: "Your payment was cancelled. You can try again from your booking details.",
+          link: `/dashboard/customer/bookings/${transaction.bookingId.toHexString()}`,
+        }),
+      ]);
     }
     response.redirect(303, `${clientUrl()}/dashboard/customer/bookings?payment=cancelled`);
   });
