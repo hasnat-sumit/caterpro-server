@@ -2,9 +2,10 @@ import { ObjectId, type Db, type Filter } from "mongodb";
 import { Router } from "express";
 import { userIdFilter } from "../db/userIds.js";
 import type { AuthMiddleware } from "../middleware/auth.js";
+import { notifyUser } from "../notifications.js";
 import type { CateringCategory, CateringPackage } from "../types/catalog.js";
 import type { StoredAuthUser } from "../types/auth.js";
-import type { BookingRecord, BookingStatus, PaymentStatus } from "../types/booking.js";
+import type { BookingRecord, BookingStatus, BookingStatusChange, PaymentStatus } from "../types/booking.js";
 import type { PaymentTransaction } from "../types/payment.js";
 import { serializeBooking } from "./booking-utils.js";
 import { serializePackageList } from "./package-serialization.js";
@@ -520,6 +521,67 @@ export function createAdminRouter(database: Db, middleware: AuthMiddleware) {
         return;
       }
       response.json({ success: true, booking: serializeBooking(booking) });
+    },
+  );
+
+  router.patch(
+    "/bookings/:bookingId/cancel",
+    middleware.requireAuth,
+    middleware.requireRole("admin"),
+    async (request, response) => {
+      const bookingIdRaw = String(request.params.bookingId);
+      if (!ObjectId.isValid(bookingIdRaw)) {
+        response.status(404).json({ success: false, message: "Booking not found" });
+        return;
+      }
+      const bookings = database.collection<BookingRecord>("bookings");
+      const bookingId = new ObjectId(bookingIdRaw);
+      const existing = await bookings.findOne({ _id: bookingId });
+      if (!existing) {
+        response.status(404).json({ success: false, message: "Booking not found" });
+        return;
+      }
+      if (!["pending", "confirmed", "preparation", "in_progress"].includes(existing.status)) {
+        response.status(409).json({
+          success: false,
+          message: `Bookings that are ${existing.status.replaceAll("_", " ")} cannot be cancelled`,
+        });
+        return;
+      }
+      const now = new Date();
+      const change: BookingStatusChange = {
+        status: "cancelled",
+        actorId: request.authUser!.id,
+        actorRole: "admin",
+        changedAt: now,
+      };
+      const result = await bookings.updateOne(
+        { _id: bookingId, status: existing.status },
+        {
+          $set: { status: "cancelled", updatedAt: now },
+          $push: { statusHistory: change },
+        },
+      );
+      if (!result.modifiedCount) {
+        response.status(409).json({ success: false, message: "Booking status changed; refresh and try again" });
+        return;
+      }
+      await Promise.all([
+        notifyUser(database, existing.customerId, {
+          type: "booking",
+          title: "Booking cancelled by CaterPro",
+          message: `Your booking for ${existing.package.name} was cancelled by a platform administrator.`,
+          link: `/dashboard/customer/bookings/${bookingIdRaw}`,
+        }),
+        notifyUser(database, existing.managerId, {
+          type: "booking",
+          title: "Booking cancelled by administrator",
+          message: `The booking for ${existing.package.name} (${existing.customerName}) was cancelled by a platform administrator.`,
+          link: "/dashboard/manager/bookings",
+        }),
+      ]);
+      const updated = await bookings.findOne({ _id: bookingId });
+      response.json({ success: true, booking: updated ? serializeBooking(updated) : null });
     },
   );
 

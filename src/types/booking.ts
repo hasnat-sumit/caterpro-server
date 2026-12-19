@@ -17,7 +17,7 @@ export type PaymentStatus = "pending" | "paid" | "failed" | "refunded";
 export type BookingStatusChange = {
   status: BookingStatus;
   actorId: string;
-  actorRole: "customer" | "catering_manager";
+  actorRole: "customer" | "catering_manager" | "admin";
   changedAt: Date;
 };
 
