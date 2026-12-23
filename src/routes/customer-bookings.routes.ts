@@ -5,6 +5,7 @@ import type { StoredAuthUser } from "../types/auth.js";
 import type { CateringCategory, CateringPackage } from "../types/catalog.js";
 import type { BookingRecord, BookingStatusChange } from "../types/booking.js";
 import { notifyUser } from "../notifications.js";
+import { buildQuotationPdf, QUOTATION_STATUSES, quotationNumber } from "../pdf/quotation-pdf.js";
 import { objectIdFrom, parseEventDate, serializeBooking } from "./booking-utils.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -215,6 +216,45 @@ export function createCustomerBookingsRouter(database: Db, authorization: AuthMi
       return;
     }
     response.json({ success: true, booking: serializeBooking(booking) });
+  });
+
+  // Approved quotation as a downloadable PDF (only after the caterer accepts the booking).
+  router.get("/:bookingId/quotation.pdf", async (request, response) => {
+    const bookingId = objectIdFrom(String(request.params.bookingId));
+    const customerId = objectIdFrom(request.authUser!.id);
+    if (!bookingId || !customerId) {
+      response.status(404).json({ success: false, message: "Booking not found" });
+      return;
+    }
+    const booking = await bookings.findOne({ _id: bookingId, customerId });
+    if (!booking) {
+      response.status(404).json({ success: false, message: "Booking not found" });
+      return;
+    }
+    if (!(QUOTATION_STATUSES as readonly string[]).includes(booking.status)) {
+      response.status(409).json({
+        success: false,
+        message: "The quotation is available once the catering manager approves your booking",
+      });
+      return;
+    }
+    let manager = booking.manager;
+    if (!manager) {
+      const managerUser = await database.collection<StoredAuthUser>("user").findOne({ _id: booking.managerId });
+      manager = {
+        name: managerUser?.name ?? "Catering Manager",
+        businessName: managerUser?.businessName ?? "",
+        businessPhone: managerUser?.businessPhone ?? "",
+        businessAddress: managerUser?.businessAddress ?? "",
+        businessEmail: managerUser?.email ?? "",
+      };
+    }
+    const pdf = buildQuotationPdf(booking, manager);
+    response.setHeader("Content-Type", "application/pdf");
+    response.setHeader("Content-Disposition", `attachment; filename="${quotationNumber(booking)}.pdf"`);
+    response.setHeader("Content-Length", String(pdf.length));
+    response.setHeader("Cache-Control", "private, no-store");
+    response.end(pdf);
   });
 
   router.post("/:bookingId/review", async (request, response) => {
