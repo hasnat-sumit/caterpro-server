@@ -1,4 +1,5 @@
 import { betterAuth } from "better-auth";
+import { APIError, createAuthMiddleware } from "better-auth/api";
 import { mongodbAdapter } from "better-auth/adapters/mongodb";
 import { admin, jwt } from "better-auth/plugins";
 import { adminAc, userAc } from "better-auth/plugins/admin/access";
@@ -38,6 +39,33 @@ export function getApiPublicURL(): string {
   return process.env.API_PUBLIC_URL ? normalizeOrigin(process.env.API_PUBLIC_URL) : getAuthBaseURL();
 }
 
+const PASSWORD_RULE = "Use 8 to 128 characters with at least one uppercase letter, one lowercase letter, and one number.";
+
+/** Server-side sign-up validation (the client checks the same rules). */
+export function signUpValidationError(body: unknown): string | null {
+  if (typeof body !== "object" || body === null) return "Invalid registration details";
+  const { name, password, image } = body as Record<string, unknown>;
+  if (typeof name !== "string" || name.trim().length < 2 || name.trim().length > 80) {
+    return "Enter your name (2 to 80 characters).";
+  }
+  if (
+    typeof password !== "string" || password.length < 8 || password.length > 128 ||
+    !/[a-z]/.test(password) || !/[A-Z]/.test(password) || !/[0-9]/.test(password)
+  ) {
+    return PASSWORD_RULE;
+  }
+  if (image !== undefined && image !== null && image !== "") {
+    if (typeof image !== "string" || image.length > 500) return "Profile photo must be a valid image link.";
+    try {
+      const url = new URL(image);
+      if (url.protocol !== "https:" && url.protocol !== "http:") return "Profile photo must be an http(s) link.";
+    } catch {
+      return "Profile photo must be a valid image link.";
+    }
+  }
+  return null;
+}
+
 export function createAuth(database: Db) {
   const secret = process.env.BETTER_AUTH_SECRET;
   if (!secret) {
@@ -73,6 +101,15 @@ export function createAuth(database: Db) {
     },
     emailAndPassword: {
       enabled: true,
+      minPasswordLength: 8,
+      maxPasswordLength: 128,
+    },
+    hooks: {
+      before: createAuthMiddleware(async (ctx) => {
+        if (ctx.path !== "/sign-up/email") return;
+        const message = signUpValidationError(ctx.body);
+        if (message) throw new APIError("BAD_REQUEST", { message });
+      }),
     },
     socialProviders,
     user: {
