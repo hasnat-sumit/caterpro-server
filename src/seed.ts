@@ -193,6 +193,42 @@ const packageSeeds: PackageSeed[] = [
       { name: "Blue Lagoon Mocktail", category: "Beverage", description: "Citrus and blue curaçao-style syrup mocktail with soda.", image: menuImages.beverage },
     ],
   },
+  // Budget-friendly packages so tight budgets (e.g. 80 guests on BDT 40,000)
+  // still have real options in the catalog and the AI assistant.
+  {
+    name: "Budget Birthday Bites",
+    categorySlug: "birthday-parties",
+    managerEmail: "manager2@caterpro.com",
+    description: "A cheerful, wallet-friendly birthday spread with crowd-pleasing snacks, a hearty main, and cake-style dessert for kids and adults alike.",
+    images: [image("photo-1530103862676-de8c9debad1d"), image("photo-1555244162-803834f70033")],
+    pricePerPerson: 450,
+    minimumGuests: 40,
+    additionalInfo: "Buffet service in disposable eco-friendly boxes and plates. Birthday table setup included; the cake itself is not included.",
+    menuItems: [
+      { name: "Vegetable Spring Rolls", category: "Appetizer", description: "Crispy rolls stuffed with spiced cabbage and carrot, served with chilli sauce.", image: menuImages.appetizer },
+      { name: "Chicken Fried Rice", category: "Main Course", description: "Wok-tossed rice with chicken, egg, and spring onion.", image: menuImages.main },
+      { name: "Chilli Chicken", category: "Main Course", description: "Bite-sized chicken in a sweet and mildly spicy sauce.", image: menuImages.main },
+      { name: "Chocolate Pastry", category: "Dessert", description: "Soft chocolate sponge slice with chocolate cream.", image: menuImages.dessert },
+      { name: "Soft Drink", category: "Beverage", description: "Chilled soft drink can per guest.", image: menuImages.beverage },
+    ],
+  },
+  {
+    name: "Everyday Dawat Essentials",
+    categorySlug: "family-gatherings",
+    managerEmail: "manager@caterpro.com",
+    description: "Simple, home-style Bangladeshi dishes for milad mahfils, small family dawats, and community gatherings on a tight budget.",
+    images: [image("photo-1585937421612-70a008356fbe"), image("photo-1567620905732-2d1ec7ab7445")],
+    pricePerPerson: 320,
+    minimumGuests: 50,
+    additionalInfo: "Packed meal boxes or self-serve buffet. Drinking water included; serving staff available at extra cost after booking.",
+    menuItems: [
+      { name: "Plain Polao", category: "Main Course", description: "Fragrant aromatic rice cooked with ghee and whole spices.", image: menuImages.main },
+      { name: "Chicken Roast", category: "Main Course", description: "Classic Bangladeshi wedding-style chicken roast in a rich, mildly sweet gravy.", image: menuImages.main },
+      { name: "Beef Rezala", category: "Main Course", description: "Tender beef in a light yoghurt and cashew gravy.", image: menuImages.main },
+      { name: "Shemai", category: "Dessert", description: "Sweet vermicelli simmered in milk with cardamom.", image: menuImages.dessert },
+      { name: "Mineral Water", category: "Beverage", description: "Half-litre bottled water per guest.", image: menuImages.beverage },
+    ],
+  },
 ];
 
 function isoDate(offsetDays: number) {
