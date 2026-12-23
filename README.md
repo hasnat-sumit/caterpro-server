@@ -15,14 +15,16 @@ _Not deployed yet — add the production API URL here once deployed._
 - Manager dashboard: booking summaries, booking workflow (confirm/reject/prepare/in-progress/complete), package and menu management, business profile, payments.
 - Admin: customer/manager directories, role management, categories, packages, bookings search/filter and cancellation, platform summaries, transaction history.
 - Payments: hosted Stripe Checkout Session creation, signed webhook and return-URL verification, Refunded status from Stripe `charge.refunded` events; customer, manager, and admin transaction histories. Payment endpoints return `503` until Stripe credentials are configured.
-- Notifications: in-app notifications for booking/payment events, list, mark read, mark all read.
+- Notifications: in-app notifications for booking/payment events, list, mark read, mark all read. When SMTP is configured, each notification is also emailed (booking submitted, booking confirmed with quotation ready, every status change, payment completed, refunds).
+- Wishlist: customers save favourite packages and see them later in their dashboard (`/api/customer/wishlist`). Hidden or removed packages drop out automatically.
+- PDF quotations: once a manager confirms a booking, the customer can download the approved quotation as a PDF (`GET /api/customer/bookings/:id/quotation.pdf`). It is built with a small built-in PDF writer, with no font files or PDF library needed.
 - Assistant: optional Gemini-powered package assistant grounded in live catalog data; falls back to catalog-based recommendations when `GEMINI_API_KEY`/`GEMINI_MODEL` are not set.
 - Hardening: multi-origin CORS with credentials, production `HttpOnly; Secure; SameSite=None` cookies, JSON 404 handler, and centralized error handler.
 
 ## npm packages
 
-- **Runtime:** `express` 5, `better-auth`, `mongodb`, `cors`, `dotenv`, `jose`
-- **Dev/build:** `typescript`, `tsx`, `@types/express`, `@types/cors`, `@types/node`
+- **Runtime:** `express` 5, `better-auth`, `mongodb`, `cors`, `dotenv`, `jose`, `stripe`, `nodemailer`
+- **Dev/build:** `typescript`, `tsx`, `@types/express`, `@types/cors`, `@types/node`, `@types/nodemailer`
 
 ## Environment variables
 
@@ -40,6 +42,8 @@ Copy `.env.example` to `.env` and configure:
 | `API_PUBLIC_URL` | Public API origin used for Stripe redirect/cancel URLs and to load the JWT signing keys (JWKS); must be reachable by the browser and by the API itself |
 | `GEMINI_API_KEY`, `GEMINI_MODEL` | Gemini assistant configuration (e.g. `gemini-3.5-flash`). Both are required for AI answers; otherwise, or if Gemini is unavailable, the assistant answers from the catalog |
 | `GEMINI_FALLBACK_MODEL` | Optional backup model tried once when the main model is busy, rate-limited, or retired (default `gemini-3.5-flash-lite`) |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` | Optional email notifications. For Gmail use `smtp.gmail.com`, port `465`, your address and a 16-character [app password](https://myaccount.google.com/apppasswords). Leave empty to keep notifications in-app only |
+| `EMAIL_FROM` | Optional sender, default `CaterPro <SMTP_USER>` |
 | `SEED_PASSWORD` | Optional override for the demo password used by the seed script |
 
 Keep `.env` out of version control. Integration features remain disabled until their server-side values are configured.
@@ -69,7 +73,8 @@ All seeded accounts use `SEED_PASSWORD` (default `CaterPro@12345`). Override `SE
 - `GET /api/health`
 - `/api/auth/*` — Better Auth endpoints (sign up/in, session, token, JWKS, Google OAuth when configured)
 - `GET /api/packages`, `GET /api/packages/categories`, `GET /api/packages/testimonials`, `GET /api/packages/:packageId`
-- `/api/customer/bookings` — create/list bookings, detail, cancel, review
+- `/api/customer/bookings` — create/list bookings, detail, cancel, review, `GET /:bookingId/quotation.pdf` (approved bookings only)
+- `/api/customer/wishlist` — `GET` saved packages, `POST { packageId }`, `DELETE /:packageId`
 - `GET/PATCH /api/customer/profile`
 - `/api/manager/dashboard`, `/api/manager/bookings`, `/api/manager/packages`, `/api/manager/profile`
 - `/api/notifications` — list, mark read, mark all read
