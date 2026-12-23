@@ -34,10 +34,10 @@ Copy `.env.example` to `.env` and configure:
 | `CLIENT_URL` | Allowed client origin(s); comma-separated supported, e.g. `http://localhost:3000` |
 | `MONGODB_URI`, `DATABASE_NAME` | MongoDB connection string and database name |
 | `BETTER_AUTH_SECRET` | Strong random secret (e.g. `npx auth secret`) |
-| `BETTER_AUTH_URL` | Public API origin; must be reachable by the API itself for remote JWKS verification |
+| `BETTER_AUTH_URL` | Public origin that serves `/api/auth`. Locally the API (`http://localhost:5000`); in production the **client** origin, which proxies `/api/auth/*` to this API so session cookies are first-party. Also the JWT issuer/audience |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Optional Google OAuth (disabled when either is missing) |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | Stripe Checkout and webhook signature verification credentials |
-| `API_PUBLIC_URL` | Public API origin used for Stripe redirect/cancel URLs; must be reachable by the browser |
+| `API_PUBLIC_URL` | Public API origin used for Stripe redirect/cancel URLs and to load the JWT signing keys (JWKS); must be reachable by the browser and by the API itself |
 | `GEMINI_API_KEY`, `GEMINI_MODEL` | Gemini assistant configuration (e.g. `gemini-3.5-flash`). Both are required for AI answers; otherwise, or if Gemini is unavailable, the assistant answers from the catalog |
 | `GEMINI_FALLBACK_MODEL` | Optional backup model tried once when the main model is busy, rate-limited, or retired (default `gemini-3.5-flash-lite`) |
 | `SEED_PASSWORD` | Optional override for the demo password used by the seed script |
@@ -95,7 +95,7 @@ Deploy to Vercel, Render, Railway, or any Node host with MongoDB Atlas.
 
 For every host:
 
-- Set `NODE_ENV=production`, `CLIENT_URL=https://<client-domain>`, `BETTER_AUTH_URL=https://<api-domain>`, `API_PUBLIC_URL=https://<api-domain>`, Atlas `MONGODB_URI`, `DATABASE_NAME`, and `BETTER_AUTH_SECRET`
+- Set `NODE_ENV=production`, `CLIENT_URL=https://<client-domain>`, `BETTER_AUTH_URL=https://<client-domain>` (the client proxies `/api/auth`), `API_PUBLIC_URL=https://<api-domain>` (used for Stripe redirects and to load the JWT signing keys), Atlas `MONGODB_URI`, `DATABASE_NAME`, and `BETTER_AUTH_SECRET`
 - Optionally add Google OAuth, Stripe, and Gemini credentials
 - Run `npm run seed` only if you want demo data (with a custom `SEED_PASSWORD`)
 - Add the live API URL and client URL to the READMEs

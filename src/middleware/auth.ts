@@ -8,9 +8,12 @@ import { isUserRole } from "../types/auth.js";
 // Loads the Express Request.authUser type augmentation for every route.
 import "../types/express.js";
 
+// Tokens are issued for BETTER_AUTH_URL (the public auth origin, which in
+// production is the client site proxying /api/auth). The signing keys are
+// read straight from this API to avoid a round trip through that proxy.
 const authBaseURL = getAuthBaseURL();
 const jwks = createRemoteJWKSet(
-  new URL("/api/auth/jwks", authBaseURL),
+  new URL("/api/auth/jwks", process.env.API_PUBLIC_URL || authBaseURL),
 );
 
 export type ResourceScope = {
