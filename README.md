@@ -39,6 +39,7 @@ Copy `.env.example` to `.env` and configure:
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | Stripe Checkout and webhook signature verification credentials |
 | `API_PUBLIC_URL` | Public API origin used for Stripe redirect/cancel URLs; must be reachable by the browser |
 | `GEMINI_API_KEY`, `GEMINI_MODEL` | Gemini assistant configuration (e.g. `gemini-3.5-flash`). Both are required for AI answers; otherwise, or if Gemini is unavailable, the assistant answers from the catalog |
+| `GEMINI_FALLBACK_MODEL` | Optional backup model tried once when the main model is busy, rate-limited, or retired (default `gemini-3.5-flash-lite`) |
 | `SEED_PASSWORD` | Optional override for the demo password used by the seed script |
 
 Keep `.env` out of version control. Integration features remain disabled until their server-side values are configured.
@@ -59,7 +60,7 @@ Health check: `GET /api/health`.
 `npm run seed` creates (or updates) demo data idempotently:
 
 - Accounts: `admin@caterpro.com`, `manager@caterpro.com`, `manager2@caterpro.com`, `customer@caterpro.com`, `customer2@caterpro.com`
-- 5 categories, 6 published packages with images/menu items, 7 bookings across statuses, 3 paid transactions, and 3 reviews
+- 5 categories, 8 published packages with images/menu items (including two budget packages at BDT 320 and 450 per guest), 7 bookings across statuses, 3 paid transactions, and 3 reviews
 
 All seeded accounts use `SEED_PASSWORD` (default `CaterPro@12345`). Override `SEED_PASSWORD` with a strong value and change/remove demo accounts before using seeded data in public production.
 
