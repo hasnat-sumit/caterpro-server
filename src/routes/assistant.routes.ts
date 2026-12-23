@@ -32,19 +32,36 @@ export function createAssistantRouter(database: Db) {
       return;
     }
 
-    const candidateFilter: Record<string, unknown> = { isPublished: true };
     const inactiveManagers = await database.collection("user")
       .find({ role: "catering_manager", banned: true })
       .project<{ _id: ObjectId }>({ _id: 1 })
       .toArray();
-    candidateFilter.managerId = { $nin: inactiveManagers.map((manager) => manager._id) };
-    if (typeof guestCount === "number") candidateFilter.minimumGuests = { $lte: guestCount };
-    if (typeof budget === "number" && typeof guestCount === "number") candidateFilter.pricePerPerson = { $lte: Math.floor(budget / guestCount) };
-    const rawPackages = await database.collection<CateringPackage>("cateringPackages")
-      .find(candidateFilter)
-      .sort({ createdAt: -1 })
+    const baseFilter: Record<string, unknown> = {
+      isPublished: true,
+      managerId: { $nin: inactiveManagers.map((manager) => manager._id) },
+    };
+    if (typeof guestCount === "number") baseFilter.minimumGuests = { $lte: guestCount };
+    const perGuestBudget = typeof budget === "number" && typeof guestCount === "number"
+      ? Math.floor(budget / guestCount)
+      : null;
+    const packagesCollection = database.collection<CateringPackage>("cateringPackages");
+
+    let rawPackages = await packagesCollection
+      .find(perGuestBudget === null ? baseFilter : { ...baseFilter, pricePerPerson: { $lte: perGuestBudget } })
+      .sort(perGuestBudget === null ? { createdAt: -1 } : { pricePerPerson: -1 })
       .limit(40)
       .toArray();
+    // Nothing fits the budget: offer the closest real packages above it so the
+    // customer sees honest alternatives instead of an empty answer.
+    let withinBudget = true;
+    if (!rawPackages.length && perGuestBudget !== null) {
+      withinBudget = false;
+      rawPackages = await packagesCollection
+        .find({ ...baseFilter, pricePerPerson: { $gt: perGuestBudget } })
+        .sort({ pricePerPerson: 1 })
+        .limit(3)
+        .toArray();
+    }
     const packages = await serializePackageList(database, rawPackages);
     const recommendations = packages.slice(0, 8).map((item) => ({
       _id: item._id,
@@ -55,21 +72,23 @@ export function createAssistantRouter(database: Db) {
       pricePerPerson: item.pricePerPerson,
       minimumGuests: item.minimumGuests,
       menuItems: item.menuItems,
+      withinBudget,
       ...(typeof guestCount === "number" ? { estimatedTotal: item.pricePerPerson * guestCount } : {}),
     }));
 
-    const apiKey = process.env.GEMINI_API_KEY;
-    const model = process.env.GEMINI_MODEL;
-    if (!apiKey || !model) {
-      // Keep the assistant useful even before a Gemini key is configured by
-      // answering from the live catalog with transparent, grounded guidance.
-      const fallbackLines: string[] = [];
-      if (recommendations.length > 0) {
-        fallbackLines.push(
+    function groundedFallback() {
+      const lines: string[] = [];
+      if (recommendations.length > 0 && withinBudget) {
+        lines.push(
           `I found ${recommendations.length} published catering package${recommendations.length === 1 ? "" : "s"} that fit your event details. Compare the cards below for per-guest pricing, minimum guests, and menu highlights.`,
         );
+      } else if (recommendations.length > 0) {
+        const cheapest = recommendations[0];
+        lines.push(
+          `No published package fits a budget of about BDT ${perGuestBudget} per guest. The closest option is ${cheapest.name} at BDT ${cheapest.pricePerPerson} per guest${cheapest.estimatedTotal !== undefined ? ` (about BDT ${cheapest.estimatedTotal} in total)` : ""}. The cards below show the nearest alternatives — you could raise the budget slightly or reduce the guest count.`,
+        );
       } else {
-        fallbackLines.push(
+        lines.push(
           "I couldn't find a published catering package matching those event details. Try adjusting your guest count or budget, or browse the full catalog to see every available menu.",
         );
       }
@@ -77,24 +96,25 @@ export function createAssistantRouter(database: Db) {
         const details: string[] = [];
         if (typeof guestCount === "number") details.push(`${guestCount} guests`);
         if (typeof budget === "number") details.push(`a budget of BDT ${budget}`);
-        fallbackLines.push(`I used ${details.join(" and ")} to filter the current catalog.`);
+        lines.push(`I used ${details.join(" and ")} to filter the current catalog.`);
       }
-      const lowerQuestion = question.toLowerCase();
-      if (/(pay|payment|stripe|sslcommerz|after service)/.test(lowerQuestion)) {
-        fallbackLines.push(
+      const lowerQuestion = String(question).toLowerCase();
+      if (/(pay|payment|stripe|after service)/.test(lowerQuestion)) {
+        lines.push(
           "CaterPro is pay-after-service: you choose a package, send a booking request, the catering team confirms and completes the event, and then you pay securely online through Stripe from your booking details.",
         );
       } else if (/(book|booking|request|cancel)/.test(lowerQuestion)) {
-        fallbackLines.push(
+        lines.push(
           "To book, open a package, choose “Book this package”, and share your event date, location, and guest count. Your request stays pending until the catering team confirms it, and pending requests can be cancelled from your dashboard.",
         );
       }
-      response.json({
-        success: true,
-        message: fallbackLines.join("\n\n"),
-        recommendations,
-        groundedFallback: true,
-      });
+      response.json({ success: true, message: lines.join("\n\n"), recommendations, groundedFallback: true });
+    }
+
+    const apiKey = process.env.GEMINI_API_KEY;
+    const model = process.env.GEMINI_MODEL;
+    if (!apiKey || !model) {
+      groundedFallback();
       return;
     }
 
@@ -109,16 +129,21 @@ export function createAssistantRouter(database: Db) {
       ...(item.estimatedTotal !== undefined ? { estimatedTotal: item.estimatedTotal } : {}),
     }));
     const systemInstruction = [
-      "You are CaterPro Assistant, a helpful catering guide.",
+      "You are CaterPro Assistant, a helpful catering guide for an online catering marketplace in Bangladesh.",
       "Answer questions about CaterPro booking and pay-after-service payment procedures using the platform facts below.",
-      "For recommendations, use only the supplied package catalog. Never invent a package, price, menu item, or availability.",
-      "Do not state package names or numeric prices in your answer; matching catalog cards will be shown separately by the server.",
-      "If the catalog has no suitable result, say no matching published packages were found and invite the customer to adjust their budget or guest count.",
-      "Keep the response concise, friendly, and clear. The booking process is: choose a package, submit event details, wait for manager confirmation, service is delivered, then pay the full amount.",
-      `Customer event: ${typeof eventType === "string" ? eventType : "not specified"}.`,
+      "For recommendations, use only the supplied package catalog. Never invent a package, price, menu item, discount, or availability.",
+      "You may mention package names, prices per person, and estimated totals, but only exactly as given in the catalog.",
+      "When suggesting menu combinations, only combine dishes that appear in the supplied menus.",
+      withinBudget
+        ? "The catalog below contains packages that fit the customer's budget and guest count (when given)."
+        : `No package fits the customer's budget of about BDT ${perGuestBudget} per guest. The catalog below lists the closest packages ABOVE budget: say so clearly, give the price difference, and suggest raising the budget or reducing guests.`,
+      "If the catalog is empty, say no matching published packages were found and invite the customer to adjust their budget or guest count.",
+      "Platform facts: the customer picks a package and submits event date, location, guest count, and special requirements. The total is the fixed price per person multiplied by the guest count and is calculated by CaterPro, not negotiated. The catering manager accepts or rejects the request; accepted bookings become Confirmed, then move through Preparation, In Progress, and Completed. No advance or partial payment is taken: once the event is Completed the customer pays the full amount online through Stripe, and the booking shows Paid after the payment is verified. Pending requests can be cancelled from the customer dashboard. Customers can leave a review after a completed event.",
+      "Keep answers concise (under 180 words), friendly, and well structured. Use plain text with short bullet lists where helpful. Currency is BDT.",
+      `Customer event: ${typeof eventType === "string" && eventType ? eventType : "not specified"}.`,
       `Guest count: ${typeof guestCount === "number" ? guestCount : "not specified"}.`,
       `Total budget in BDT: ${typeof budget === "number" ? budget : "not specified"}.`,
-      `Food preferences: ${typeof preferences === "string" ? preferences : "not specified"}.`,
+      `Food preferences: ${typeof preferences === "string" && preferences ? preferences : "not specified"}.`,
       `Published package catalog: ${JSON.stringify(catalogContext)}.`,
     ].join("\n");
     const history: AssistantMessage[] = Array.isArray(messages)
@@ -136,24 +161,31 @@ export function createAssistantRouter(database: Db) {
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: systemInstruction }] },
           contents,
-          generationConfig: { temperature: 0.35, maxOutputTokens: 500 },
+          // Thinking models spend part of this budget on reasoning before the answer.
+          generationConfig: { temperature: 0.35, maxOutputTokens: 4096 },
         }),
+        signal: AbortSignal.timeout(25_000),
       });
       if (!aiResponse.ok) {
-        response.status(502).json({ success: false, message: "CaterPro Assistant is temporarily unavailable" });
+        console.warn(`Gemini request failed with status ${aiResponse.status}; using catalog fallback`);
+        groundedFallback();
         return;
       }
       const result: unknown = await aiResponse.json();
       const candidateText = isRecord(result) && Array.isArray(result.candidates) && isRecord(result.candidates[0]) && isRecord(result.candidates[0].content) && Array.isArray(result.candidates[0].content.parts)
-        ? result.candidates[0].content.parts.map((part) => isRecord(part) && typeof part.text === "string" ? part.text : "").join("").trim()
+        ? result.candidates[0].content.parts
+          .map((part) => isRecord(part) && typeof part.text === "string" && part.thought !== true ? part.text : "")
+          .join("")
+          .trim()
         : "";
       if (!candidateText) {
-        response.status(502).json({ success: false, message: "CaterPro Assistant did not return a response" });
+        groundedFallback();
         return;
       }
       response.json({ success: true, message: candidateText, recommendations });
-    } catch {
-      response.status(502).json({ success: false, message: "CaterPro Assistant is temporarily unavailable" });
+    } catch (error) {
+      console.warn("Gemini request error; using catalog fallback:", error instanceof Error ? error.message : error);
+      groundedFallback();
     }
   });
 
