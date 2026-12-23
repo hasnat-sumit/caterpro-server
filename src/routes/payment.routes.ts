@@ -441,6 +441,35 @@ export function createPaymentRouter(database: Db, authorization: AuthMiddleware)
             }
           }
         }
+      } else if (event.type === "charge.refunded") {
+        // Refunds are issued from the Stripe dashboard; only a fully refunded,
+        // signature-verified charge moves a paid transaction to "refunded".
+        const charge = event.data.object as Stripe.Charge;
+        const intentId = typeof charge.payment_intent === "string" ? charge.payment_intent : charge.payment_intent?.id;
+        if (charge.refunded) {
+          const transaction = await transactions.findOne({
+            status: "paid",
+            $or: [{ bankTransactionId: charge.id }, ...(intentId ? [{ gatewayValId: intentId }] : [])],
+          });
+          if (transaction) {
+            const marked = await transactions.updateOne(
+              { _id: transaction._id, status: "paid" },
+              { $set: { status: "refunded", updatedAt: new Date() } },
+            );
+            if (marked.modifiedCount) {
+              await bookings.updateOne(
+                { _id: transaction.bookingId, paymentStatus: "paid" },
+                { $set: { paymentStatus: "refunded", updatedAt: new Date() } },
+              );
+              await notifyUser(database, transaction.customerId, {
+                type: "payment",
+                title: "Payment refunded",
+                message: `Your payment of BDT ${transaction.amount} has been refunded to your original payment method.`,
+                link: `/dashboard/customer/bookings/${transaction.bookingId.toHexString()}`,
+              });
+            }
+          }
+        }
       } else if (event.type === "checkout.session.expired" || event.type === "checkout.session.async_payment_failed") {
         const session = event.data.object as Stripe.Checkout.Session;
         const tranId = session.client_reference_id ?? session.metadata?.tranId ?? "";
