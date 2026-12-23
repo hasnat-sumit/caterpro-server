@@ -170,7 +170,7 @@ export function createAssistantRouter(database: Db) {
       },
     );
     // Busy, rate-limited, or retired models get one retry on a lighter backup model.
-    const backupModel = process.env.GEMINI_FALLBACK_MODEL ?? "gemini-3.5-flash-lite";
+    const backupModel = process.env.GEMINI_FALLBACK_MODEL || "gemini-3.5-flash-lite";
     const shouldRetry = (status: number) => status === 404 || status === 429 || status >= 500;
 
     try {
