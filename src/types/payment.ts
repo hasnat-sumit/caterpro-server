@@ -13,8 +13,9 @@ export type PaymentTransaction = {
   managerName: string;
   amount: number;
   currency: "BDT";
-  provider: "sslcommerz";
+  provider: "stripe" | "sslcommerz";
   status: TransactionStatus;
+  stripeSessionId?: string;
   gatewayValId?: string;
   paymentMethod?: string;
   bankTransactionId?: string;

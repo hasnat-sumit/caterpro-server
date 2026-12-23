@@ -41,6 +41,9 @@ export function createApp(auth: Auth, database: Db) {
   // Better Auth needs the unparsed request body, so mount it before express.json().
   app.all("/api/auth/*splat", toNodeHandler(auth));
 
+  // Stripe webhook signature verification needs the raw request body.
+  app.use("/api/payments/stripe/webhook", express.raw({ type: "application/json" }));
+
   app.use(express.urlencoded({ extended: false }));
   app.use(express.json());
 

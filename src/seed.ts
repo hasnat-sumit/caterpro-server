@@ -524,7 +524,7 @@ async function run() {
           managerName: managerAccount.businessName || managerAccount.name || "Catering manager",
           amount: totalAmount,
           currency: "BDT",
-          provider: "sslcommerz",
+          provider: "stripe",
           status: "paid",
           gatewayValId: `SEEDVAL-${paidIndex}`,
           paymentMethod: "Visa",

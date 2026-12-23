@@ -1,6 +1,7 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { ObjectId, type Db, type Filter } from "mongodb";
-import { Router, type Request, type Response } from "express";
+import { Router, type Request } from "express";
+import Stripe from "stripe";
 import { getClientOrigins } from "../auth.js";
 import type { AuthMiddleware } from "../middleware/auth.js";
 import { notifyUser } from "../notifications.js";
@@ -9,8 +10,16 @@ import type { PaymentTransaction, TransactionStatus } from "../types/payment.js"
 
 type CallbackResult = { ok: boolean; tranId: string; bookingId?: string; message: string };
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+type PaidDetails = {
+  stripeSessionId: string;
+  gatewayValId?: string;
+  paymentMethod?: string;
+  bankTransactionId?: string;
+};
+
+function stripeClient(): Stripe | null {
+  const secretKey = process.env.STRIPE_SECRET_KEY;
+  return secretKey ? new Stripe(secretKey) : null;
 }
 
 function apiPublicUrl() {
@@ -32,16 +41,42 @@ function hasValidCallbackSignature(request: Request, tranId: string) {
   return timingSafeEqual(Buffer.from(signature), Buffer.from(expected));
 }
 
-function gatewayRoot() {
-  return process.env.SSLCOMMERZ_SANDBOX === "false"
-    ? "https://securepay.sslcommerz.com"
-    : "https://sandbox.sslcommerz.com";
+function queryValue(request: Request, key: string) {
+  const value = request.query[key];
+  return typeof value === "string" ? value : "";
 }
 
-function credentials() {
-  const storeId = process.env.SSLCOMMERZ_STORE_ID;
-  const storePassword = process.env.SSLCOMMERZ_STORE_PASSWORD;
-  return storeId && storePassword ? { storeId, storePassword } : null;
+function amountInSmallestUnit(amount: number) {
+  return Math.round(amount * 100);
+}
+
+function isSessionPaidForTransaction(session: Stripe.Checkout.Session, transaction: PaymentTransaction) {
+  return (
+    session.client_reference_id === transaction.tranId &&
+    session.payment_status === "paid" &&
+    session.amount_total === amountInSmallestUnit(transaction.amount) &&
+    (session.currency ?? "").toLowerCase() === transaction.currency.toLowerCase()
+  );
+}
+
+async function paidDetailsFromSession(stripe: Stripe, session: Stripe.Checkout.Session): Promise<PaidDetails> {
+  const details: PaidDetails = { stripeSessionId: session.id };
+  const paymentIntent = session.payment_intent;
+  const intentId = typeof paymentIntent === "string" ? paymentIntent : paymentIntent?.id;
+  if (!intentId) return details;
+  details.gatewayValId = intentId;
+  try {
+    const intent = await stripe.paymentIntents.retrieve(intentId, { expand: ["latest_charge"] });
+    const latestCharge = intent.latest_charge;
+    if (latestCharge && typeof latestCharge !== "string") {
+      details.bankTransactionId = latestCharge.id;
+      const brand = latestCharge.payment_method_details?.card?.brand;
+      if (brand) details.paymentMethod = brand.charAt(0).toUpperCase() + brand.slice(1);
+    }
+  } catch {
+    // Card metadata is optional; payment confirmation does not depend on it.
+  }
+  return details;
 }
 
 function serializeTransaction(transaction: PaymentTransaction) {
@@ -54,33 +89,132 @@ function serializeTransaction(transaction: PaymentTransaction) {
   };
 }
 
-function callbackData(request: Request): Record<string, unknown> {
-  return isRecord(request.body) ? request.body : request.query as Record<string, unknown>;
-}
-
 export function createPaymentRouter(database: Db, authorization: AuthMiddleware) {
   const router = Router();
   const bookings = database.collection<BookingRecord>("bookings");
   const transactions = database.collection<PaymentTransaction>("transactions");
 
+  async function failPendingTransaction(transaction: PaymentTransaction): Promise<void> {
+    const failed = await transactions.updateOne(
+      { tranId: transaction.tranId, status: "pending" },
+      { $set: { status: "failed", updatedAt: new Date() } },
+    );
+    if (!failed.modifiedCount) return;
+    await bookings.updateOne(
+      { _id: transaction.bookingId, paymentAttemptId: transaction.tranId },
+      { $unset: { paymentAttemptId: "" }, $set: { paymentStatus: "failed", updatedAt: new Date() } },
+    );
+  }
+
+  async function confirmPayment(transaction: PaymentTransaction, details: PaidDetails): Promise<CallbackResult> {
+    const tranId = transaction.tranId;
+    const bookingId = transaction.bookingId.toHexString();
+    if (transaction.status === "paid") {
+      return { ok: true, tranId, bookingId, message: "Payment already confirmed" };
+    }
+    if (transaction.status !== "pending") {
+      return { ok: false, tranId, bookingId, message: "Transaction is not pending" };
+    }
+
+    const bookingUpdated = await bookings.updateOne(
+      {
+        _id: transaction.bookingId,
+        customerId: transaction.customerId,
+        status: "completed",
+        paymentStatus: { $ne: "paid" },
+        paymentAttemptId: tranId,
+      },
+      { $set: { paymentStatus: "paid", updatedAt: new Date() }, $unset: { paymentAttemptId: "" } },
+    );
+    if (!bookingUpdated.modifiedCount) {
+      // The webhook and the browser redirect can confirm the same session at
+      // the same time; treat an already-paid booking as a successful replay.
+      const current = await bookings.findOne({ _id: transaction.bookingId }, { projection: { paymentStatus: 1 } });
+      if (current?.paymentStatus !== "paid") {
+        return { ok: false, tranId, bookingId, message: "Booking is not eligible for payment confirmation" };
+      }
+    }
+
+    const marked = await transactions.updateOne(
+      { tranId, status: "pending" },
+      {
+        $set: {
+          status: "paid",
+          stripeSessionId: details.stripeSessionId,
+          ...(details.gatewayValId ? { gatewayValId: details.gatewayValId } : {}),
+          ...(details.paymentMethod ? { paymentMethod: details.paymentMethod } : {}),
+          ...(details.bankTransactionId ? { bankTransactionId: details.bankTransactionId } : {}),
+          updatedAt: new Date(),
+        },
+      },
+    );
+    if (marked.modifiedCount) {
+      await Promise.all([
+        notifyUser(database, transaction.customerId, {
+          type: "payment",
+          title: "Payment confirmed",
+          message: `Your payment of BDT ${transaction.amount} was verified successfully. Thank you!`,
+          link: `/dashboard/customer/bookings/${bookingId}`,
+        }),
+        notifyUser(database, transaction.managerId, {
+          type: "payment",
+          title: "Payment received",
+          message: `${transaction.customerName} paid BDT ${transaction.amount} for a completed booking.`,
+          link: "/dashboard/manager/payments",
+        }),
+      ]);
+    }
+    return { ok: true, tranId, bookingId, message: "Payment verified" };
+  }
+
+  /**
+   * A customer can abandon Stripe Checkout without returning to the cancel URL,
+   * which would otherwise leave the booking locked to that attempt. Resolve the
+   * earlier attempt against Stripe: resume an open session, confirm a paid one,
+   * or release the lock so a fresh checkout can start.
+   */
+  async function resolvePreviousAttempt(
+    stripe: Stripe,
+    attemptId: string,
+  ): Promise<{ kind: "released" } | { kind: "resume"; checkoutUrl: string } | { kind: "paid" } | { kind: "busy" }> {
+    const previous = await transactions.findOne({ tranId: attemptId });
+    if (!previous || previous.status !== "pending") {
+      await bookings.updateOne({ paymentAttemptId: attemptId }, { $unset: { paymentAttemptId: "" } });
+      return previous?.status === "paid" ? { kind: "paid" } : { kind: "released" };
+    }
+    if (!previous.stripeSessionId) {
+      // The session may still be being created by a concurrent request.
+      if (Date.now() - previous.createdAt.getTime() < 2 * 60 * 1000) return { kind: "busy" };
+      await failPendingTransaction(previous);
+      return { kind: "released" };
+    }
+    try {
+      const session = await stripe.checkout.sessions.retrieve(previous.stripeSessionId);
+      if (session.status === "open" && session.url) {
+        return { kind: "resume", checkoutUrl: session.url };
+      }
+      if (isSessionPaidForTransaction(session, previous)) {
+        const result = await confirmPayment(previous, await paidDetailsFromSession(stripe, session));
+        if (result.ok) return { kind: "paid" };
+      }
+      await failPendingTransaction(previous);
+      return { kind: "released" };
+    } catch (error) {
+      console.error("Could not resolve previous Stripe attempt:", error instanceof Error ? error.message : error);
+      return { kind: "busy" };
+    }
+  }
+
   router.post("/customer/bookings/:bookingId", authorization.requireAuth, authorization.requireRole("customer"), async (request, response) => {
     const customerId = ObjectId.isValid(request.authUser!.id) ? new ObjectId(request.authUser!.id) : null;
     const bookingIdRaw = String(request.params.bookingId);
     const bookingId = ObjectId.isValid(bookingIdRaw) ? new ObjectId(bookingIdRaw) : null;
-    const body: unknown = request.body;
-    const phone = isRecord(body) && typeof body.phone === "string" ? body.phone.trim() : "";
-    const address = isRecord(body) && typeof body.address === "string" ? body.address.trim() : "";
-    const city = isRecord(body) && typeof body.city === "string" ? body.city.trim() : "";
     if (!customerId || !bookingId) {
       response.status(404).json({ success: false, message: "Booking not found" });
       return;
     }
-    if (!/^\+?[0-9][0-9\s()-]{7,19}$/.test(phone) || address.length < 5 || address.length > 200 || city.length < 2 || city.length > 80) {
-      response.status(400).json({ success: false, message: "Enter a valid phone number, billing address, and city" });
-      return;
-    }
-    const paymentCredentials = credentials();
-    if (!paymentCredentials) {
+    const stripe = stripeClient();
+    if (!stripe) {
       response.status(503).json({ success: false, message: "Online payment is not configured yet" });
       return;
     }
@@ -96,6 +230,27 @@ export function createPaymentRouter(database: Db, authorization: AuthMiddleware)
     if (booking.paymentStatus === "paid") {
       response.status(409).json({ success: false, message: "This booking has already been paid" });
       return;
+    }
+    const amount = amountInSmallestUnit(booking.totalAmount);
+    if (!Number.isSafeInteger(amount) || amount < 50) {
+      response.status(409).json({ success: false, message: "This booking amount is not supported for online payment" });
+      return;
+    }
+
+    if (booking.paymentAttemptId) {
+      const resolution = await resolvePreviousAttempt(stripe, booking.paymentAttemptId);
+      if (resolution.kind === "resume") {
+        response.status(200).json({ success: true, tranId: booking.paymentAttemptId, checkoutUrl: resolution.checkoutUrl });
+        return;
+      }
+      if (resolution.kind === "paid") {
+        response.status(409).json({ success: false, message: "This booking has already been paid" });
+        return;
+      }
+      if (resolution.kind === "busy") {
+        response.status(409).json({ success: false, message: "A payment attempt is already in progress. Please try again in a moment." });
+        return;
+      }
     }
 
     const tranId = `CP-${randomUUID()}`;
@@ -129,200 +284,181 @@ export function createPaymentRouter(database: Db, authorization: AuthMiddleware)
         : managerAccount && typeof managerAccount.name === "string" ? managerAccount.name : "Catering manager",
       amount: booking.totalAmount,
       currency: "BDT",
-      provider: "sslcommerz",
+      provider: "stripe",
       status: "pending",
       createdAt: now,
       updatedAt: now,
     };
     await transactions.insertOne(transaction);
 
-    const callbackBase = `${apiPublicUrl()}/api/payments/sslcommerz`;
+    const callbackBase = `${apiPublicUrl()}/api/payments/stripe`;
     const callbackToken = callbackSignature(tranId);
-    const params = new URLSearchParams({
-      store_id: paymentCredentials.storeId,
-      store_passwd: paymentCredentials.storePassword,
-      total_amount: String(booking.totalAmount),
-      currency: "BDT",
-      tran_id: tranId,
-      success_url: `${callbackBase}/success?token=${callbackToken}`,
-      fail_url: `${callbackBase}/fail?token=${callbackToken}`,
-      cancel_url: `${callbackBase}/cancel?token=${callbackToken}`,
-      ipn_url: `${callbackBase}/ipn?token=${callbackToken}`,
-      shipping_method: "NO",
-      product_name: booking.package.name.slice(0, 200),
-      product_category: (booking.package.categoryName || "Catering").slice(0, 50),
-      product_profile: "general",
-      cus_name: booking.customerName.slice(0, 50),
-      cus_email: booking.customerEmail.slice(0, 50),
-      cus_add1: address.slice(0, 100),
-      cus_city: city.slice(0, 50),
-      cus_country: "Bangladesh",
-      cus_phone: phone.slice(0, 20),
-    });
-
     try {
-      const gatewayResponse = await fetch(`${gatewayRoot()}/gwprocess/v4/api.php`, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: params,
+      const session = await stripe.checkout.sessions.create({
+        mode: "payment",
+        allowed_payment_method_types: ["card"],
+        // Stripe's minimum lifetime; abandoned sessions release the booking sooner.
+        expires_at: Math.floor(Date.now() / 1000) + 31 * 60,
+        line_items: [
+          {
+            quantity: 1,
+            price_data: {
+              currency: "bdt",
+              unit_amount: amount,
+              product_data: {
+                name: booking.package.name.slice(0, 250),
+                description: `Catering booking for ${booking.eventDate} · ${booking.guestCount} guests`,
+              },
+            },
+          },
+        ],
+        customer_email: booking.customerEmail,
+        client_reference_id: tranId,
+        metadata: {
+          tranId,
+          bookingId: bookingId.toHexString(),
+        },
+        success_url: `${callbackBase}/success?session_id={CHECKOUT_SESSION_ID}&tran_id=${encodeURIComponent(tranId)}&token=${callbackToken}`,
+        cancel_url: `${callbackBase}/cancel?tran_id=${encodeURIComponent(tranId)}&token=${callbackToken}`,
       });
-      const gatewayResult: unknown = await gatewayResponse.json();
-      let gatewayPageUrl: URL | null = null;
-      if (isRecord(gatewayResult) && typeof gatewayResult.GatewayPageURL === "string") {
-        try {
-          gatewayPageUrl = new URL(gatewayResult.GatewayPageURL);
-        } catch {
-          gatewayPageUrl = null;
-        }
+      if (!session.url || !session.url.startsWith("https://")) {
+        throw new Error("Stripe did not return a hosted checkout URL");
       }
-      if (!gatewayResponse.ok || !gatewayPageUrl || gatewayPageUrl.protocol !== "https:" || !gatewayPageUrl.hostname.endsWith(".sslcommerz.com")) {
-        await transactions.updateOne({ tranId, status: "pending" }, { $set: { status: "failed", updatedAt: new Date() } });
-        await bookings.updateOne({ _id: bookingId, paymentAttemptId: tranId }, { $unset: { paymentAttemptId: "" }, $set: { updatedAt: new Date() } });
-        response.status(502).json({ success: false, message: "Payment gateway could not start checkout" });
+      await transactions.updateOne(
+        { tranId },
+        { $set: { stripeSessionId: session.id, updatedAt: new Date() } },
+      );
+      response.status(201).json({ success: true, tranId, checkoutUrl: session.url });
+    } catch (error) {
+      console.error("Stripe checkout session creation failed:", error instanceof Error ? error.message : error);
+      await failPendingTransaction(transaction);
+      response.status(502).json({ success: false, message: "Payment gateway could not start checkout" });
+    }
+  });
+
+  router.get("/stripe/success", async (request, response) => {
+    const tranId = queryValue(request, "tran_id");
+    const sessionId = queryValue(request, "session_id");
+    const redirect = (bookingId: string | undefined, outcome: "success" | "failed") => {
+      const target = bookingId
+        ? `${clientUrl()}/dashboard/customer/bookings/${encodeURIComponent(bookingId)}?payment=${outcome}`
+        : `${clientUrl()}/dashboard/customer/bookings?payment=${outcome}`;
+      response.redirect(303, target);
+    };
+
+    if (!tranId || !hasValidCallbackSignature(request, tranId)) {
+      response.status(403).json({ success: false, message: "Invalid payment callback" });
+      return;
+    }
+    const transaction = await transactions.findOne({ tranId });
+    if (!transaction) {
+      redirect(undefined, "failed");
+      return;
+    }
+    const bookingId = transaction.bookingId.toHexString();
+    if (transaction.status === "paid") {
+      redirect(bookingId, "success");
+      return;
+    }
+    if (transaction.status !== "pending") {
+      redirect(bookingId, "failed");
+      return;
+    }
+    const stripe = stripeClient();
+    if (!stripe || !sessionId) {
+      await failPendingTransaction(transaction);
+      redirect(bookingId, "failed");
+      return;
+    }
+    try {
+      const session = await stripe.checkout.sessions.retrieve(sessionId);
+      if (!isSessionPaidForTransaction(session, transaction)) {
+        await failPendingTransaction(transaction);
+        redirect(bookingId, "failed");
         return;
       }
-      response.status(201).json({ success: true, tranId, checkoutUrl: gatewayPageUrl.toString() });
-    } catch {
-      await transactions.updateOne({ tranId, status: "pending" }, { $set: { status: "failed", updatedAt: new Date() } });
-      await bookings.updateOne({ _id: bookingId, paymentAttemptId: tranId }, { $unset: { paymentAttemptId: "" }, $set: { updatedAt: new Date() } });
-      response.status(502).json({ success: false, message: "Payment gateway is temporarily unavailable" });
+      const details = await paidDetailsFromSession(stripe, session);
+      const result = await confirmPayment(transaction, details);
+      redirect(bookingId, result.ok ? "success" : "failed");
+    } catch (error) {
+      console.error("Stripe payment verification failed:", error instanceof Error ? error.message : error);
+      // Leave the transaction pending: the webhook can still confirm it later.
+      redirect(bookingId, "failed");
     }
   });
 
-  async function processGatewayResult(data: Record<string, unknown>): Promise<CallbackResult> {
-    const tranId = typeof data.tran_id === "string" ? data.tran_id : "";
-    const transaction = tranId ? await transactions.findOne({ tranId }) : null;
-    if (!transaction) return { ok: false, tranId, message: "Transaction not found" };
-    if (transaction.status === "paid") return { ok: true, tranId, bookingId: transaction.bookingId.toHexString(), message: "Payment already confirmed" };
-    if (transaction.status !== "pending") return { ok: false, tranId, bookingId: transaction.bookingId.toHexString(), message: "Transaction is not pending" };
-    const paymentCredentials = credentials();
-    const valId = typeof data.val_id === "string" ? data.val_id : "";
-    if (!paymentCredentials || !valId) {
-      await transactions.updateOne({ tranId, status: "pending" }, { $set: { status: "failed", updatedAt: new Date() } });
-      await bookings.updateOne({ _id: transaction.bookingId, paymentAttemptId: tranId }, { $unset: { paymentAttemptId: "" }, $set: { paymentStatus: "failed", updatedAt: new Date() } });
-      return { ok: false, tranId, bookingId: transaction.bookingId.toHexString(), message: "Missing gateway validation details" };
+  router.get("/stripe/cancel", async (request, response) => {
+    const tranId = queryValue(request, "tran_id");
+    if (!tranId || !hasValidCallbackSignature(request, tranId)) {
+      response.status(403).json({ success: false, message: "Invalid payment callback" });
+      return;
     }
+    const transaction = await transactions.findOne({ tranId });
+    const bookingId = transaction?.bookingId.toHexString();
+    if (transaction) await failPendingTransaction(transaction);
+    const target = bookingId
+      ? `${clientUrl()}/dashboard/customer/bookings/${encodeURIComponent(bookingId)}?payment=cancelled`
+      : `${clientUrl()}/dashboard/customer/bookings?payment=cancelled`;
+    response.redirect(303, target);
+  });
 
-    const validationUrl = new URL(`${gatewayRoot()}/validator/api/validationserverAPI.php`);
-    validationUrl.search = new URLSearchParams({
-      val_id: valId,
-      store_id: paymentCredentials.storeId,
-      store_passwd: paymentCredentials.storePassword,
-      format: "json",
-    }).toString();
-    let validation: unknown;
+  router.post("/stripe/webhook", async (request, response) => {
+    const stripe = stripeClient();
+    const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+    const signature = request.headers["stripe-signature"];
+    if (!stripe || !webhookSecret) {
+      response.status(503).json({ success: false, message: "Stripe webhook is not configured" });
+      return;
+    }
+    if (typeof signature !== "string") {
+      response.status(400).json({ success: false, message: "Missing Stripe signature" });
+      return;
+    }
+    let event: Stripe.Event;
     try {
-      const validationResponse = await fetch(validationUrl);
-      if (!validationResponse.ok) throw new Error("Gateway validation failed");
-      validation = await validationResponse.json();
+      const payload = Buffer.isBuffer(request.body)
+        ? request.body
+        : Buffer.from(typeof request.body === "string" ? request.body : JSON.stringify(request.body ?? {}));
+      event = stripe.webhooks.constructEvent(payload, signature, webhookSecret);
     } catch {
-      return { ok: false, tranId, bookingId: transaction.bookingId.toHexString(), message: "Could not validate gateway payment" };
-    }
-    if (!isRecord(validation) || !["VALID", "VALIDATED"].includes(String(validation.status)) || validation.tran_id !== tranId || Number(validation.amount) !== transaction.amount || validation.currency !== transaction.currency) {
-      await transactions.updateOne({ tranId, status: "pending" }, { $set: { status: "failed", updatedAt: new Date() } });
-      await bookings.updateOne({ _id: transaction.bookingId, paymentAttemptId: tranId }, { $unset: { paymentAttemptId: "" }, $set: { paymentStatus: "failed", updatedAt: new Date() } });
-      return { ok: false, tranId, bookingId: transaction.bookingId.toHexString(), message: "Gateway validation did not match the pending transaction" };
-    }
-
-    const paid = await bookings.updateOne(
-      { _id: transaction.bookingId, customerId: transaction.customerId, status: "completed", paymentStatus: { $ne: "paid" }, paymentAttemptId: tranId },
-      { $set: { paymentStatus: "paid", updatedAt: new Date() }, $unset: { paymentAttemptId: "" } },
-    );
-    if (!paid.modifiedCount) {
-      const current = await bookings.findOne({ _id: transaction.bookingId }, { projection: { paymentStatus: 1 } });
-      if (current?.paymentStatus !== "paid") return { ok: false, tranId, bookingId: transaction.bookingId.toHexString(), message: "Booking is not eligible for payment confirmation" };
-    }
-    await transactions.updateOne({ tranId, status: "pending" }, {
-      $set: {
-        status: "paid",
-        gatewayValId: valId,
-        ...(typeof validation.card_type === "string" ? { paymentMethod: validation.card_type } : {}),
-        ...(typeof validation.bank_tran_id === "string" ? { bankTransactionId: validation.bank_tran_id } : {}),
-        updatedAt: new Date(),
-      },
-    });
-    await Promise.all([
-      notifyUser(database, transaction.customerId, {
-        type: "payment",
-        title: "Payment confirmed",
-        message: `Your payment of BDT ${transaction.amount} was verified successfully. Thank you!`,
-        link: `/dashboard/customer/bookings/${transaction.bookingId.toHexString()}`,
-      }),
-      notifyUser(database, transaction.managerId, {
-        type: "payment",
-        title: "Payment received",
-        message: `${transaction.customerName} paid BDT ${transaction.amount} for a completed booking.`,
-        link: "/dashboard/manager/payments",
-      }),
-    ]);
-    return { ok: true, tranId, bookingId: transaction.bookingId.toHexString(), message: "Payment verified" };
-  }
-
-  async function callback(request: Request, response: Response, mode: "redirect" | "ipn") {
-    const data = callbackData(request);
-    const tranId = typeof data.tran_id === "string" ? data.tran_id : "";
-    if (!hasValidCallbackSignature(request, tranId)) {
-      response.status(403).json({ success: false, message: "Invalid payment callback" });
+      response.status(400).json({ success: false, message: "Invalid Stripe webhook signature" });
       return;
     }
-    const result = await processGatewayResult(data);
-    if (mode === "ipn") {
-      response.status(result.ok ? 200 : 400).json({ success: result.ok, message: result.message });
-      return;
-    }
-    const outcome = result.ok ? "success" : "failed";
-    const returnUrl = result.bookingId
-      ? `${clientUrl()}/dashboard/customer/bookings/${encodeURIComponent(result.bookingId)}?payment=${outcome}`
-      : `${clientUrl()}/dashboard/customer/bookings?payment=${outcome}`;
-    response.redirect(303, returnUrl);
-  }
 
-  router.post("/sslcommerz/success", async (request, response) => callback(request, response, "redirect"));
-  router.post("/sslcommerz/fail", async (request, response) => {
-    const data = callbackData(request);
-    const tranId = typeof data.tran_id === "string" ? data.tran_id : "";
-    if (!hasValidCallbackSignature(request, tranId)) {
-      response.status(403).json({ success: false, message: "Invalid payment callback" });
+    try {
+      if (event.type === "checkout.session.completed" || event.type === "checkout.session.async_payment_succeeded") {
+        const session = event.data.object as Stripe.Checkout.Session;
+        const tranId = session.client_reference_id ?? session.metadata?.tranId ?? "";
+        if (tranId) {
+          const transaction = await transactions.findOne({ tranId });
+          if (transaction && transaction.status === "pending" && session.payment_status === "paid") {
+            if (isSessionPaidForTransaction(session, transaction)) {
+              const details = await paidDetailsFromSession(stripe, session);
+              await confirmPayment(transaction, details);
+            } else {
+              console.warn(`Stripe session ${session.id} did not match transaction ${tranId}`);
+              await failPendingTransaction(transaction);
+            }
+          }
+        }
+      } else if (event.type === "checkout.session.expired" || event.type === "checkout.session.async_payment_failed") {
+        const session = event.data.object as Stripe.Checkout.Session;
+        const tranId = session.client_reference_id ?? session.metadata?.tranId ?? "";
+        if (tranId) {
+          const transaction = await transactions.findOne({ tranId });
+          if (transaction && transaction.status === "pending") {
+            await failPendingTransaction(transaction);
+          }
+        }
+      }
+    } catch (error) {
+      console.error("Stripe webhook handling failed:", error instanceof Error ? error.message : error);
+      response.status(500).json({ success: false, message: "Webhook handling failed" });
       return;
     }
-    const transaction = tranId ? await transactions.findOne({ tranId, status: "pending" }) : null;
-    if (transaction) {
-      await Promise.all([
-        transactions.updateOne({ tranId, status: "pending" }, { $set: { status: "failed", updatedAt: new Date() } }),
-        bookings.updateOne({ _id: transaction.bookingId, paymentAttemptId: tranId }, { $unset: { paymentAttemptId: "" }, $set: { paymentStatus: "failed", updatedAt: new Date() } }),
-        notifyUser(database, transaction.customerId, {
-          type: "payment",
-          title: "Payment not completed",
-          message: "Your payment was not completed. You can try again from your booking details.",
-          link: `/dashboard/customer/bookings/${transaction.bookingId.toHexString()}`,
-        }),
-      ]);
-    }
-    response.redirect(303, `${clientUrl()}/dashboard/customer/bookings?payment=failed`);
+
+    response.json({ received: true });
   });
-  router.post("/sslcommerz/cancel", async (request, response) => {
-    const data = callbackData(request);
-    const tranId = typeof data.tran_id === "string" ? data.tran_id : "";
-    if (!hasValidCallbackSignature(request, tranId)) {
-      response.status(403).json({ success: false, message: "Invalid payment callback" });
-      return;
-    }
-    const transaction = tranId ? await transactions.findOne({ tranId, status: "pending" }) : null;
-    if (transaction) {
-      await Promise.all([
-        transactions.updateOne({ tranId, status: "pending" }, { $set: { status: "failed", updatedAt: new Date() } }),
-        bookings.updateOne({ _id: transaction.bookingId, paymentAttemptId: tranId }, { $unset: { paymentAttemptId: "" }, $set: { paymentStatus: "failed", updatedAt: new Date() } }),
-        notifyUser(database, transaction.customerId, {
-          type: "payment",
-          title: "Payment cancelled",
-          message: "Your payment was cancelled. You can try again from your booking details.",
-          link: `/dashboard/customer/bookings/${transaction.bookingId.toHexString()}`,
-        }),
-      ]);
-    }
-    response.redirect(303, `${clientUrl()}/dashboard/customer/bookings?payment=cancelled`);
-  });
-  router.post("/sslcommerz/ipn", async (request, response) => callback(request, response, "ipn"));
 
   router.get("/customer/transactions", authorization.requireAuth, authorization.requireRole("customer"), async (request, response) => {
     if (!ObjectId.isValid(request.authUser!.id)) {

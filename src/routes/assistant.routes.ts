@@ -80,9 +80,9 @@ export function createAssistantRouter(database: Db) {
         fallbackLines.push(`I used ${details.join(" and ")} to filter the current catalog.`);
       }
       const lowerQuestion = question.toLowerCase();
-      if (/(pay|payment|sslcommerz|after service)/.test(lowerQuestion)) {
+      if (/(pay|payment|stripe|sslcommerz|after service)/.test(lowerQuestion)) {
         fallbackLines.push(
-          "CaterPro is pay-after-service: you choose a package, send a booking request, the catering team confirms and completes the event, and then you pay securely online through SSLCommerz from your booking details.",
+          "CaterPro is pay-after-service: you choose a package, send a booking request, the catering team confirms and completes the event, and then you pay securely online through Stripe from your booking details.",
         );
       } else if (/(book|booking|request|cancel)/.test(lowerQuestion)) {
         fallbackLines.push(
