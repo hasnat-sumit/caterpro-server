@@ -10,11 +10,11 @@ _Not deployed yet — add the production API URL here once deployed._
 
 - Better Auth email/password and optional Google sign-in, JWT/JWKS verification, and database-backed role authorization (`admin`, `catering_manager`, `customer`).
 - Public catalog: categories, packages, package details, testimonials/reviews, and package search/filtering.
-- Customer bookings: create booking requests, list/detail, cancel, pay after event completion via SSLCommerz, and submit post-event reviews.
+- Customer bookings: create booking requests, list/detail, cancel, pay after event completion via Stripe Checkout, and submit post-event reviews.
 - Customer profile: read/update phone, address, and name.
 - Manager dashboard: booking summaries, booking workflow (confirm/reject/prepare/in-progress/complete), package and menu management, business profile, payments.
 - Admin: customer/manager directories, role management, categories, packages, bookings search/filter and cancellation, platform summaries, transaction history.
-- Payments: hosted SSLCommerz initiation and callback validation; customer, manager, and admin transaction histories. Payment endpoints return `503` until gateway credentials are configured.
+- Payments: hosted Stripe Checkout Session creation, signed webhook and return-URL verification; customer, manager, and admin transaction histories. Payment endpoints return `503` until Stripe credentials are configured.
 - Notifications: in-app notifications for booking/payment events, list, mark read, mark all read.
 - Assistant: optional Gemini-powered package assistant grounded in live catalog data; falls back to catalog-based recommendations when `GEMINI_API_KEY`/`GEMINI_MODEL` are not set.
 - Hardening: multi-origin CORS with credentials, production `HttpOnly; Secure; SameSite=None` cookies, JSON 404 handler, and centralized error handler.
@@ -36,8 +36,8 @@ Copy `.env.example` to `.env` and configure:
 | `BETTER_AUTH_SECRET` | Strong random secret (e.g. `npx auth secret`) |
 | `BETTER_AUTH_URL` | Public API origin; must be reachable by the API itself for remote JWKS verification |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Optional Google OAuth (disabled when either is missing) |
-| `SSLCOMMERZ_STORE_ID`, `SSLCOMMERZ_STORE_PASSWORD`, `SSLCOMMERZ_SANDBOX` | SSLCommerz gateway credentials (sandbox flag) |
-| `API_PUBLIC_URL` | Public API origin used for SSLCommerz callback URLs; must be reachable by the gateway |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | Stripe Checkout and webhook signature verification credentials |
+| `API_PUBLIC_URL` | Public API origin used for Stripe redirect/cancel URLs; must be reachable by the browser |
 | `GEMINI_API_KEY`, `GEMINI_MODEL` | Optional Gemini assistant configuration |
 | `SEED_PASSWORD` | Optional override for the demo password used by the seed script |
 
@@ -72,7 +72,7 @@ All seeded accounts use `SEED_PASSWORD` (default `CaterPro@12345`). Override `SE
 - `GET/PATCH /api/customer/profile`
 - `/api/manager/dashboard`, `/api/manager/bookings`, `/api/manager/packages`, `/api/manager/profile`
 - `/api/notifications` — list, mark read, mark all read
-- `/api/payments` — SSLCommerz checkout initiation and callbacks
+- `/api/payments` — Stripe Checkout Session creation, success/cancel redirects, and webhook
 - `POST /api/assistant` — Gemini/catalog-grounded assistant
 - `/api/admin/*` — users/customers/managers, roles, categories, packages, bookings, summaries, transactions
 
@@ -90,6 +90,6 @@ Deploy to Render/Railway/any Node host with MongoDB Atlas:
 
 - Build: `npm install && npm run build`, start: `npm start`
 - Set `NODE_ENV=production`, `CLIENT_URL=https://<client-domain>`, `BETTER_AUTH_URL=https://<api-domain>`, `API_PUBLIC_URL=https://<api-domain>`, Atlas `MONGODB_URI`, `DATABASE_NAME`, and `BETTER_AUTH_SECRET`
-- Optionally add Google OAuth, SSLCommerz, and Gemini credentials
+- Optionally add Google OAuth, Stripe, and Gemini credentials
 - Run `npm run seed` only if you want demo data (with a custom `SEED_PASSWORD`)
 - Add the live API URL and client URL to the READMEs
