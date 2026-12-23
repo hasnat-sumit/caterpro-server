@@ -14,7 +14,7 @@ _Not deployed yet — add the production API URL here once deployed._
 - Customer profile: read/update phone, address, and name.
 - Manager dashboard: booking summaries, booking workflow (confirm/reject/prepare/in-progress/complete), package and menu management, business profile, payments.
 - Admin: customer/manager directories, role management, categories, packages, bookings search/filter and cancellation, platform summaries, transaction history.
-- Payments: hosted Stripe Checkout Session creation, signed webhook and return-URL verification; customer, manager, and admin transaction histories. Payment endpoints return `503` until Stripe credentials are configured.
+- Payments: hosted Stripe Checkout Session creation, signed webhook and return-URL verification, Refunded status from Stripe `charge.refunded` events; customer, manager, and admin transaction histories. Payment endpoints return `503` until Stripe credentials are configured.
 - Notifications: in-app notifications for booking/payment events, list, mark read, mark all read.
 - Assistant: optional Gemini-powered package assistant grounded in live catalog data; falls back to catalog-based recommendations when `GEMINI_API_KEY`/`GEMINI_MODEL` are not set.
 - Hardening: multi-origin CORS with credentials, production `HttpOnly; Secure; SameSite=None` cookies, JSON 404 handler, and centralized error handler.
@@ -38,7 +38,7 @@ Copy `.env.example` to `.env` and configure:
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Optional Google OAuth (disabled when either is missing) |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | Stripe Checkout and webhook signature verification credentials |
 | `API_PUBLIC_URL` | Public API origin used for Stripe redirect/cancel URLs; must be reachable by the browser |
-| `GEMINI_API_KEY`, `GEMINI_MODEL` | Optional Gemini assistant configuration |
+| `GEMINI_API_KEY`, `GEMINI_MODEL` | Gemini assistant configuration (e.g. `gemini-3.5-flash`). Both are required for AI answers; otherwise, or if Gemini is unavailable, the assistant answers from the catalog |
 | `SEED_PASSWORD` | Optional override for the demo password used by the seed script |
 
 Keep `.env` out of version control. Integration features remain disabled until their server-side values are configured.
