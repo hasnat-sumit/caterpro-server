@@ -1,7 +1,7 @@
 import type { Request, RequestHandler } from "express";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import type { Db } from "mongodb";
-import { getAuthBaseURL } from "../auth.js";
+import { getApiPublicURL, getAuthBaseURL } from "../auth.js";
 import { userIdFilter } from "../db/userIds.js";
 import type { StoredAuthUser, UserRole } from "../types/auth.js";
 import { isUserRole } from "../types/auth.js";
@@ -13,7 +13,7 @@ import "../types/express.js";
 // read straight from this API to avoid a round trip through that proxy.
 const authBaseURL = getAuthBaseURL();
 const jwks = createRemoteJWKSet(
-  new URL("/api/auth/jwks", process.env.API_PUBLIC_URL || authBaseURL),
+  new URL("/api/auth/jwks", getApiPublicURL()),
 );
 
 export type ResourceScope = {

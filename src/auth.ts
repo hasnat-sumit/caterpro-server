@@ -4,19 +4,38 @@ import { admin, jwt } from "better-auth/plugins";
 import { adminAc, userAc } from "better-auth/plugins/admin/access";
 import type { Db } from "mongodb";
 
+/**
+ * Normalizes an origin from the environment: adds a missing protocol
+ * ("api.example.com" becomes "https://api.example.com"; localhost uses http)
+ * and drops trailing slashes, so a value pasted without "https://" still works.
+ */
+export function normalizeOrigin(value: string): string {
+  const raw = value.trim();
+  const withProtocol = /^https?:\/\//i.test(raw)
+    ? raw
+    : `${/^(localhost|127\.0\.0\.1)(:|\/|$)/i.test(raw) ? "http" : "https"}://${raw}`;
+  return withProtocol.replace(/\/+$/, "");
+}
+
 export function getClientOrigins(): string[] {
   const configured = (process.env.CLIENT_URL || "http://localhost:3000")
     .split(",")
-    .map((origin) => origin.trim().replace(/\/+$/, ""))
-    .filter(Boolean);
+    .map((origin) => origin.trim())
+    .filter(Boolean)
+    .map(normalizeOrigin);
   return configured.length > 0 ? configured : ["http://localhost:3000"];
 }
 
 export function getAuthBaseURL(): string {
-  return (
+  return normalizeOrigin(
     process.env.BETTER_AUTH_URL ||
-    `http://localhost:${process.env.PORT || "5000"}`
+    `http://localhost:${process.env.PORT || "5000"}`,
   );
+}
+
+/** Public origin of this API (Stripe redirects, JWT signing keys). */
+export function getApiPublicURL(): string {
+  return process.env.API_PUBLIC_URL ? normalizeOrigin(process.env.API_PUBLIC_URL) : getAuthBaseURL();
 }
 
 export function createAuth(database: Db) {

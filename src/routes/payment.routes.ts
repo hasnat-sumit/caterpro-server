@@ -2,7 +2,7 @@ import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { ObjectId, type Db, type Filter } from "mongodb";
 import { Router, type Request } from "express";
 import Stripe from "stripe";
-import { getClientOrigins } from "../auth.js";
+import { getApiPublicURL, getClientOrigins } from "../auth.js";
 import type { AuthMiddleware } from "../middleware/auth.js";
 import { notifyUser } from "../notifications.js";
 import type { BookingRecord } from "../types/booking.js";
@@ -23,7 +23,7 @@ function stripeClient(): Stripe | null {
 }
 
 function apiPublicUrl() {
-  return (process.env.API_PUBLIC_URL || process.env.BETTER_AUTH_URL || "http://localhost:5000").replace(/\/$/, "");
+  return getApiPublicURL();
 }
 
 function clientUrl() {
