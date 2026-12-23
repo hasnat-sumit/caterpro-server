@@ -99,7 +99,7 @@ export function createManagerBookingsRouter(database: Db, authorization: AuthMid
     if (updated) {
       const statusMessages: Record<BookingStatus, string> = {
         pending: "Your booking request is pending review.",
-        confirmed: "Your booking has been confirmed by the catering team.",
+        confirmed: "Your booking has been confirmed by the catering team. Your approved quotation is ready to download as a PDF from your booking page.",
         rejected: "The catering team could not accept this booking request.",
         preparation: "The catering team has started preparing for your event.",
         in_progress: "Your catering service is now in progress.",
@@ -108,7 +108,7 @@ export function createManagerBookingsRouter(database: Db, authorization: AuthMid
       };
       await notifyUser(database, updated.customerId, {
         type: "booking",
-        title: `Booking ${nextStatus.replace("_", " ")}`,
+        title: nextStatus === "confirmed" ? "Booking confirmed: your quotation is ready" : `Booking ${nextStatus.replace("_", " ")}`,
         message: `${updated.package.name}: ${statusMessages[nextStatus]}`,
         link: `/dashboard/customer/bookings/${bookingId.toHexString()}`,
       });

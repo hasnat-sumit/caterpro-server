@@ -1,4 +1,6 @@
 import { ObjectId, type Db } from "mongodb";
+import { isEmailConfigured, sendEmail } from "./email.js";
+import type { StoredAuthUser } from "./types/auth.js";
 
 export type NotificationType = "booking" | "payment" | "review" | "system";
 
@@ -18,11 +20,43 @@ export type NotificationInput = {
   title: string;
   message: string;
   link: string;
+  /** Set to false to keep a notification in-app only. Defaults to true. */
+  email?: boolean;
 };
 
+const EMAIL_ACTION_LABELS: Record<NotificationType, string> = {
+  booking: "View booking",
+  payment: "View payment",
+  review: "View review",
+  system: "Open CaterPro",
+};
+
+async function emailUser(database: Db, recipientId: ObjectId, input: NotificationInput) {
+  if (input.email === false || !isEmailConfigured()) return;
+  try {
+    const user = await database.collection<StoredAuthUser>("user").findOne(
+      { _id: recipientId },
+      { projection: { email: 1, name: 1 } },
+    );
+    if (!user?.email) return;
+    await sendEmail({
+      to: user.email,
+      name: user.name,
+      subject: `CaterPro: ${input.title}`,
+      heading: input.title,
+      message: input.message,
+      actionLabel: EMAIL_ACTION_LABELS[input.type],
+      actionPath: input.link,
+    });
+  } catch {
+    // Email is best-effort, like in-app notifications.
+  }
+}
+
 /**
- * Store an in-app notification for a user. Notifications are best-effort and
- * never interrupt the booking or payment action that triggered them.
+ * Store an in-app notification for a user and, when SMTP is configured, email
+ * it too. Notifications are best-effort and never interrupt the booking or
+ * payment action that triggered them.
  */
 export async function notifyUser(
   database: Db,
@@ -35,6 +69,7 @@ export async function notifyUser(
       ? new ObjectId(userId)
       : null;
   if (!recipientId) return;
+  const emailing = emailUser(database, recipientId, input);
   try {
     await database.collection<NotificationRecord>("notifications").insertOne({
       _id: new ObjectId(),
@@ -49,6 +84,7 @@ export async function notifyUser(
   } catch {
     // In-app notifications should not fail the primary user action.
   }
+  await emailing;
 }
 
 export function serializeNotification(notification: NotificationRecord) {

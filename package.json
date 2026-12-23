@@ -19,12 +19,14 @@
     "express": "^5.3.0",
     "jose": "6.3.1",
     "mongodb": "^7.10.1",
+    "nodemailer": "^11.1.0",
     "stripe": "^23.4.0"
   },
   "devDependencies": {
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
     "@types/node": "^26.6.12",
+    "@types/nodemailer": "^8.0.2",
     "tsx": "^4.23.16",
     "typescript": "^7.1.2"
   }
