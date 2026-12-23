@@ -5,6 +5,8 @@ import { getAuthBaseURL } from "../auth.js";
 import { userIdFilter } from "../db/userIds.js";
 import type { StoredAuthUser, UserRole } from "../types/auth.js";
 import { isUserRole } from "../types/auth.js";
+// Loads the Express Request.authUser type augmentation for every route.
+import "../types/express.js";
 
 const authBaseURL = getAuthBaseURL();
 const jwks = createRemoteJWKSet(

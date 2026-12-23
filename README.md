@@ -87,9 +87,14 @@ npm run build
 
 ## Deployment
 
-Deploy to Render/Railway/any Node host with MongoDB Atlas:
+Deploy to Vercel, Render, Railway, or any Node host with MongoDB Atlas.
 
-- Build: `npm install && npm run build`, start: `npm start`
+**Vercel:** import the repository with the Express framework preset; no `vercel.json` is needed. `src/server.ts` is the entry file: it default-exports the app, which connects to MongoDB on the first request and reuses the connection while the instance is warm (it only calls `listen()` outside Vercel). In MongoDB Atlas → Network Access, allow `0.0.0.0/0`, because Vercel functions have no fixed IP addresses.
+
+**Other hosts:** build with `npm install && npm run build`, start with `npm start`.
+
+For every host:
+
 - Set `NODE_ENV=production`, `CLIENT_URL=https://<client-domain>`, `BETTER_AUTH_URL=https://<api-domain>`, `API_PUBLIC_URL=https://<api-domain>`, Atlas `MONGODB_URI`, `DATABASE_NAME`, and `BETTER_AUTH_SECRET`
 - Optionally add Google OAuth, Stripe, and Gemini credentials
 - Run `npm run seed` only if you want demo data (with a custom `SEED_PASSWORD`)
