@@ -154,18 +154,31 @@ export function createAssistantRouter(database: Db) {
       parts: [{ text: message.content }],
     }));
 
-    try {
-      const aiResponse = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+    const requestBody = JSON.stringify({
+      systemInstruction: { parts: [{ text: systemInstruction }] },
+      contents,
+      // Thinking models spend part of this budget on reasoning before the answer.
+      generationConfig: { temperature: 0.35, maxOutputTokens: 4096 },
+    });
+    const callGemini = (modelName: string) => fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`,
+      {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: systemInstruction }] },
-          contents,
-          // Thinking models spend part of this budget on reasoning before the answer.
-          generationConfig: { temperature: 0.35, maxOutputTokens: 4096 },
-        }),
+        body: requestBody,
         signal: AbortSignal.timeout(25_000),
-      });
+      },
+    );
+    // Busy, rate-limited, or retired models get one retry on a lighter backup model.
+    const backupModel = process.env.GEMINI_FALLBACK_MODEL ?? "gemini-3.5-flash-lite";
+    const shouldRetry = (status: number) => status === 404 || status === 429 || status >= 500;
+
+    try {
+      let aiResponse = await callGemini(model);
+      if (!aiResponse.ok && shouldRetry(aiResponse.status) && backupModel && backupModel !== model) {
+        console.warn(`Gemini model ${model} returned ${aiResponse.status}; retrying with ${backupModel}`);
+        aiResponse = await callGemini(backupModel);
+      }
       if (!aiResponse.ok) {
         console.warn(`Gemini request failed with status ${aiResponse.status}; using catalog fallback`);
         groundedFallback();
