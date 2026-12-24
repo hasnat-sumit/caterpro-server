@@ -4,7 +4,9 @@ Express 5 + TypeScript + MongoDB API for **CaterPro**, a catering service manage
 
 ## Live API
 
-_Not deployed yet — add the production API URL here once deployed._
+**https://caterpro-server-two.vercel.app** (health check: https://caterpro-server-two.vercel.app/api/health)
+
+Client: https://caterpro-client-omega.vercel.app · Client repository: https://github.com/hasnat-sumit/caterpro-client
 
 ## Implemented areas
 
@@ -28,7 +30,7 @@ _Not deployed yet — add the production API URL here once deployed._
 
 ## Environment variables
 
-Copy `.env.example` to `.env` and configure:
+Create a `.env` file in this folder with these variables:
 
 | Variable | Purpose |
 | --- | --- |
@@ -52,7 +54,7 @@ Keep `.env` out of version control. Integration features remain disabled until t
 
 ```bash
 npm install
-cp .env.example .env   # fill in values
+# create .env with the variables listed above
 npm run seed           # optional, idempotent demo data
 npm run dev            # http://localhost:5000
 ```
