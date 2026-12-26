@@ -200,6 +200,14 @@ export function createPaymentRouter(database: Db, authorization: AuthMiddleware)
       await failPendingTransaction(previous);
       return { kind: "released" };
     } catch (error) {
+      // The session no longer exists for this key, e.g. after switching between
+      // live and test keys. It can never be paid, so free the booking.
+      const missing = typeof error === "object" && error !== null &&
+        ((error as { code?: unknown }).code === "resource_missing" || (error as { statusCode?: unknown }).statusCode === 404);
+      if (missing) {
+        await failPendingTransaction(previous);
+        return { kind: "released" };
+      }
       console.error("Could not resolve previous Stripe attempt:", error instanceof Error ? error.message : error);
       return { kind: "busy" };
     }
