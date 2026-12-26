@@ -5,8 +5,12 @@ import Stripe from "stripe";
 import { getApiPublicURL, getClientOrigins } from "../auth.js";
 import type { AuthMiddleware } from "../middleware/auth.js";
 import { notifyUser } from "../notifications.js";
-import type { BookingRecord } from "../types/booking.js";
+import type { BookingRecord, BookingStatus } from "../types/booking.js";
+import { refundTransaction, stripeClient } from "../stripe.js";
 import type { PaymentTransaction, TransactionStatus } from "../types/payment.js";
+
+/** Bookings the caterer has accepted can be paid: in advance or after the event. */
+const PAYABLE_STATUSES: readonly BookingStatus[] = ["confirmed", "preparation", "in_progress", "completed"];
 
 type CallbackResult = { ok: boolean; tranId: string; bookingId?: string; message: string };
 
@@ -16,11 +20,6 @@ type PaidDetails = {
   paymentMethod?: string;
   bankTransactionId?: string;
 };
-
-function stripeClient(): Stripe | null {
-  const secretKey = process.env.STRIPE_SECRET_KEY;
-  return secretKey ? new Stripe(secretKey) : null;
-}
 
 function apiPublicUrl() {
   return getApiPublicURL();
@@ -120,7 +119,7 @@ export function createPaymentRouter(database: Db, authorization: AuthMiddleware)
       {
         _id: transaction.bookingId,
         customerId: transaction.customerId,
-        status: "completed",
+        status: { $in: [...PAYABLE_STATUSES] },
         paymentStatus: { $ne: "paid" },
         paymentAttemptId: tranId,
       },
@@ -129,8 +128,27 @@ export function createPaymentRouter(database: Db, authorization: AuthMiddleware)
     if (!bookingUpdated.modifiedCount) {
       // The webhook and the browser redirect can confirm the same session at
       // the same time; treat an already-paid booking as a successful replay.
-      const current = await bookings.findOne({ _id: transaction.bookingId }, { projection: { paymentStatus: 1 } });
+      const current = await bookings.findOne({ _id: transaction.bookingId }, { projection: { paymentStatus: 1, status: 1 } });
       if (current?.paymentStatus !== "paid") {
+        if (current && (current.status === "cancelled" || current.status === "rejected")) {
+          // The booking was cancelled while the customer was paying: record the
+          // payment and give the money straight back.
+          await transactions.updateOne(
+            { tranId, status: "pending" },
+            { $set: { status: "paid", stripeSessionId: details.stripeSessionId, ...(details.gatewayValId ? { gatewayValId: details.gatewayValId } : {}), updatedAt: new Date() } },
+          );
+          const refunded = await refundTransaction(database, { ...transaction, ...details, status: "paid" }, "Booking was cancelled during checkout");
+          await bookings.updateOne({ _id: transaction.bookingId, paymentAttemptId: tranId }, { $unset: { paymentAttemptId: "" } });
+          await notifyUser(database, transaction.customerId, {
+            type: "payment",
+            title: refunded ? "Payment refunded" : "Payment needs a refund",
+            message: refunded
+              ? `This booking was cancelled, so your payment of BDT ${transaction.amount} has been refunded to your card.`
+              : `This booking was cancelled after you paid BDT ${transaction.amount}. CaterPro will refund you shortly.`,
+            link: `/dashboard/customer/bookings/${bookingId}`,
+          });
+          return { ok: false, tranId, bookingId, message: "This booking was cancelled, so the payment was refunded" };
+        }
         return { ok: false, tranId, bookingId, message: "Booking is not eligible for payment confirmation" };
       }
     }
@@ -159,7 +177,7 @@ export function createPaymentRouter(database: Db, authorization: AuthMiddleware)
         notifyUser(database, transaction.managerId, {
           type: "payment",
           title: "Payment received",
-          message: `${transaction.customerName} paid BDT ${transaction.amount} for a completed booking.`,
+          message: `${transaction.customerName} paid BDT ${transaction.amount} for their booking.`,
           link: "/dashboard/manager/payments",
         }),
       ]);
@@ -231,8 +249,9 @@ export function createPaymentRouter(database: Db, authorization: AuthMiddleware)
       response.status(404).json({ success: false, message: "Booking not found" });
       return;
     }
-    if (booking.status !== "completed") {
-      response.status(409).json({ success: false, message: "Payment is available after the event is completed" });
+    // Customers may pay in advance once the caterer confirms, or after the event.
+    if (!PAYABLE_STATUSES.includes(booking.status)) {
+      response.status(409).json({ success: false, message: "Payment opens once the catering team confirms your booking" });
       return;
     }
     if (booking.paymentStatus === "paid") {
@@ -267,7 +286,7 @@ export function createPaymentRouter(database: Db, authorization: AuthMiddleware)
       {
         _id: bookingId,
         customerId,
-        status: "completed",
+        status: { $in: [...PAYABLE_STATUSES] },
         paymentStatus: { $ne: "paid" },
         paymentAttemptId: { $exists: false },
       },

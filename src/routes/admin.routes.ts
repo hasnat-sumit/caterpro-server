@@ -9,6 +9,7 @@ import type { BookingRecord, BookingStatus, BookingStatusChange, PaymentStatus }
 import type { PaymentTransaction } from "../types/payment.js";
 import { serializeBooking } from "./booking-utils.js";
 import { changeBookingStatus, parseNextStatus } from "./booking-status.js";
+import { settlePaymentsForCancelledBooking } from "../stripe.js";
 import { serializePackageList } from "./package-serialization.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -598,22 +599,30 @@ export function createAdminRouter(database: Db, middleware: AuthMiddleware) {
         response.status(409).json({ success: false, message: "Booking status changed; refresh and try again" });
         return;
       }
+      // Close any open checkout and refund an advance payment.
+      const { refunded } = await settlePaymentsForCancelledBooking(database, existing);
+      const wasPaid = existing.paymentStatus === "paid";
+      const refundNote = wasPaid
+        ? refunded
+          ? ` Your payment of BDT ${existing.totalAmount} has been refunded to your card.`
+          : ` Your payment of BDT ${existing.totalAmount} will be refunded shortly.`
+        : "";
       await Promise.all([
         notifyUser(database, existing.customerId, {
           type: "booking",
           title: "Booking cancelled by CaterPro",
-          message: `Your booking for ${existing.package.name} was cancelled by a platform administrator.`,
+          message: `Your booking for ${existing.package.name} was cancelled by a platform administrator.${refundNote}`,
           link: `/dashboard/customer/bookings/${bookingIdRaw}`,
         }),
         notifyUser(database, existing.managerId, {
           type: "booking",
           title: "Booking cancelled by administrator",
-          message: `The booking for ${existing.package.name} (${existing.customerName}) was cancelled by a platform administrator.`,
+          message: `The booking for ${existing.package.name} (${existing.customerName}) was cancelled by a platform administrator.${wasPaid ? (refunded ? " The customer's advance payment was refunded." : " The customer's advance payment still needs a refund.") : ""}`,
           link: "/dashboard/manager/bookings",
         }),
       ]);
       const updated = await bookings.findOne({ _id: bookingId });
-      response.json({ success: true, booking: updated ? serializeBooking(updated) : null });
+      response.json({ success: true, refunded, booking: updated ? serializeBooking(updated) : null });
     },
   );
 

@@ -101,7 +101,7 @@ export function createAssistantRouter(database: Db) {
       const lowerQuestion = String(question).toLowerCase();
       if (/(pay|payment|stripe|after service)/.test(lowerQuestion)) {
         lines.push(
-          "CaterPro is pay-after-service: you choose a package, send a booking request, the catering team confirms and completes the event, and then you pay securely online through Stripe from your booking details.",
+          "With CaterPro you choose a package and send a booking request. Once the catering team confirms it, you can pay securely online through Stripe from your booking details: in advance, or after the event is completed. Either way it is one full payment, never negotiated.",
         );
       } else if (/(book|booking|request|cancel)/.test(lowerQuestion)) {
         lines.push(
@@ -130,7 +130,7 @@ export function createAssistantRouter(database: Db) {
     }));
     const systemInstruction = [
       "You are CaterPro Assistant, a helpful catering guide for an online catering marketplace in Bangladesh.",
-      "Answer questions about CaterPro booking and pay-after-service payment procedures using the platform facts below.",
+      "Answer questions about CaterPro booking and payment procedures using the platform facts below.",
       "For recommendations, use only the supplied package catalog. Never invent a package, price, menu item, discount, or availability.",
       "You may mention package names, prices per person, and estimated totals, but only exactly as given in the catalog.",
       "When suggesting menu combinations, only combine dishes that appear in the supplied menus.",
@@ -138,7 +138,7 @@ export function createAssistantRouter(database: Db) {
         ? "The catalog below contains packages that fit the customer's budget and guest count (when given)."
         : `No package fits the customer's budget of about BDT ${perGuestBudget} per guest. The catalog below lists the closest packages ABOVE budget: say so clearly, give the price difference, and suggest raising the budget or reducing guests.`,
       "If the catalog is empty, say no matching published packages were found and invite the customer to adjust their budget or guest count.",
-      "Platform facts: the customer picks a package and submits event date, location, guest count, and special requirements. The total is the fixed price per person multiplied by the guest count and is calculated by CaterPro, not negotiated. The catering manager accepts or rejects the request; accepted bookings become Confirmed, then move through Preparation, In Progress, and Completed. No advance or partial payment is taken: once the event is Completed the customer pays the full amount online through Stripe, and the booking shows Paid after the payment is verified. Pending requests can be cancelled from the customer dashboard. Customers can leave a review after a completed event.",
+      "Platform facts: the customer picks a package and submits event date, location, guest count, and special requirements. The total is the fixed price per person multiplied by the guest count and is calculated by CaterPro, not negotiated. The catering manager accepts or rejects the request; accepted bookings become Confirmed, then move through Preparation, In Progress, and Completed. Payment is one full online payment through Stripe (no partial payments). The customer can pay in advance any time after the booking is Confirmed, or after the event is Completed; the booking shows Paid once the payment is verified. Pending requests can be cancelled from the customer dashboard. Customers can leave a review after a completed event.",
       "Keep answers concise (under 180 words), friendly, and well structured. Use plain text with short bullet lists where helpful. Currency is BDT.",
       `Customer event: ${typeof eventType === "string" && eventType ? eventType : "not specified"}.`,
       `Guest count: ${typeof guestCount === "number" ? guestCount : "not specified"}.`,

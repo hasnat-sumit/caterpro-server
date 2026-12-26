@@ -218,7 +218,7 @@ export function buildQuotationPdf(booking: BookingRecord, manager: BookingManage
   const terms = [
     paid
       ? `Payment of ${money(booking.totalAmount)} was received in full. Thank you for choosing CaterPro.`
-      : "No advance is required. Payment is collected online through Stripe after your event is marked completed.",
+      : "Pay the full amount online through Stripe from your booking page: in advance now, or after your event is completed.",
     "The amount above is based on the confirmed guest count. Changes to guests or menu may change the total.",
     "Please quote the quotation number above in any message about this booking.",
   ];
