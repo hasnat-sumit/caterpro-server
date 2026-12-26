@@ -8,6 +8,7 @@ import type { StoredAuthUser } from "../types/auth.js";
 import type { BookingRecord, BookingStatus, BookingStatusChange, PaymentStatus } from "../types/booking.js";
 import type { PaymentTransaction } from "../types/payment.js";
 import { serializeBooking } from "./booking-utils.js";
+import { changeBookingStatus, parseNextStatus } from "./booking-status.js";
 import { serializePackageList } from "./package-serialization.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -521,6 +522,37 @@ export function createAdminRouter(database: Db, middleware: AuthMiddleware) {
         return;
       }
       response.json({ success: true, booking: serializeBooking(booking) });
+    },
+  );
+
+  // Admins can run the same booking workflow as the package's manager.
+  router.patch(
+    "/bookings/:bookingId/status",
+    middleware.requireAuth,
+    middleware.requireRole("admin"),
+    async (request, response) => {
+      const bookingIdRaw = String(request.params.bookingId);
+      if (!ObjectId.isValid(bookingIdRaw)) {
+        response.status(404).json({ success: false, message: "Booking not found" });
+        return;
+      }
+      const nextStatus = parseNextStatus(request.body?.status);
+      if (!nextStatus) {
+        response.status(400).json({ success: false, message: "Invalid booking status" });
+        return;
+      }
+      const result = await changeBookingStatus(database, {
+        bookingId: new ObjectId(bookingIdRaw),
+        scope: {},
+        nextStatus,
+        actorId: request.authUser!.id,
+        actorRole: "admin",
+      });
+      if (!result.ok) {
+        response.status(result.status).json({ success: false, message: result.message });
+        return;
+      }
+      response.json({ success: true, booking: serializeBooking(result.booking) });
     },
   );
 
