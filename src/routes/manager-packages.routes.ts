@@ -58,7 +58,7 @@ function parseMenuItems(value: unknown): PackageMenuItem[] | null {
   return items;
 }
 
-function parsePackageInput(value: unknown, partial: boolean): PackageInput | null {
+export function parsePackageInput(value: unknown, partial: boolean): PackageInput | null {
   if (!isRecord(value)) return null;
   const result: PackageInput = {};
   const has = (key: string) => Object.hasOwn(value, key);
@@ -113,11 +113,39 @@ function parsePackageInput(value: unknown, partial: boolean): PackageInput | nul
   return Object.keys(result).length > 0 ? result : null;
 }
 
-async function validateCategory(database: Db, categoryId: ObjectId): Promise<boolean> {
+export async function validateCategory(database: Db, categoryId: ObjectId): Promise<boolean> {
   return Boolean(await database.collection<CateringCategory>("categories").findOne({
     _id: categoryId,
     isActive: true,
   }, { projection: { _id: 1 } }));
+}
+
+/**
+ * Validate and store a new package for a manager. Used by managers for their own
+ * packages and by admins creating a package on a manager's behalf.
+ */
+export async function createPackageForManager(database: Db, body: unknown, managerId: ObjectId) {
+  const input = parsePackageInput(body, false);
+  if (!input || !input.categoryId || !(await validateCategory(database, input.categoryId))) return null;
+  const packages = database.collection<CateringPackage>("cateringPackages");
+  const now = new Date();
+  const item: CateringPackage = {
+    _id: new ObjectId(),
+    name: input.name!,
+    description: input.description!,
+    categoryId: input.categoryId,
+    images: input.images!,
+    pricePerPerson: input.pricePerPerson!,
+    minimumGuests: input.minimumGuests!,
+    menuItems: input.menuItems!,
+    additionalInfo: input.additionalInfo ?? "",
+    isPublished: input.isPublished ?? true,
+    managerId,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await packages.insertOne(item);
+  return (await serializePackageList(database, [item]))[0];
 }
 
 function packageIdFromRequest(request: Request): ObjectId | null {
@@ -141,32 +169,12 @@ export function createManagerPackagesRouter(
   });
 
   router.post("/", async (request, response) => {
-    const input = parsePackageInput(request.body, false);
-    if (!input || !input.categoryId || !(await validateCategory(database, input.categoryId))) {
+    const created = await createPackageForManager(database, request.body, new ObjectId(request.authUser!.id));
+    if (!created) {
       response.status(400).json({ success: false, message: "Invalid catering package details" });
       return;
     }
-    const now = new Date();
-    const item: Omit<CateringPackage, "_id"> = {
-      name: input.name!,
-      description: input.description!,
-      categoryId: input.categoryId,
-      images: input.images!,
-      pricePerPerson: input.pricePerPerson!,
-      minimumGuests: input.minimumGuests!,
-      menuItems: input.menuItems!,
-      additionalInfo: input.additionalInfo ?? "",
-      isPublished: input.isPublished ?? true,
-      managerId: new ObjectId(request.authUser!.id),
-      createdAt: now,
-      updatedAt: now,
-    };
-    const inserted = await packages.insertOne({ ...item, _id: new ObjectId() });
-    const created = await packages.findOne({ _id: inserted.insertedId });
-    response.status(201).json({
-      success: true,
-      package: (await serializePackageList(database, created ? [created] : []))[0],
-    });
+    response.status(201).json({ success: true, package: created });
   });
 
   const ownsPackage = authorization.requireResourceAccess(async (request) => {

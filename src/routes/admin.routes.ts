@@ -11,6 +11,7 @@ import { serializeBooking } from "./booking-utils.js";
 import { changeBookingStatus, parseNextStatus } from "./booking-status.js";
 import { settlePaymentsForCancelledBooking } from "../stripe.js";
 import { serializePackageList } from "./package-serialization.js";
+import { createPackageForManager } from "./manager-packages.routes.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -142,6 +143,43 @@ export function createAdminRouter(database: Db, middleware: AuthMiddleware) {
         },
         bookings: bookings.map(serializeBooking),
       });
+    },
+  );
+
+  // Admins can create a package on behalf of an active catering manager.
+  router.post(
+    "/packages",
+    middleware.requireAuth,
+    middleware.requireRole("admin"),
+    async (request, response) => {
+      const body: unknown = request.body;
+      const rawManagerId = typeof body === "object" && body !== null && "managerId" in body
+        ? (body as { managerId?: unknown }).managerId
+        : undefined;
+      if (typeof rawManagerId !== "string" || !ObjectId.isValid(rawManagerId)) {
+        response.status(400).json({ success: false, message: "Choose the catering manager this package belongs to" });
+        return;
+      }
+      const managerId = new ObjectId(rawManagerId);
+      const manager = await database.collection<StoredAuthUser>("user").findOne(
+        { _id: managerId, role: "catering_manager" },
+        { projection: { banned: 1, name: 1 } },
+      );
+      if (!manager) {
+        response.status(400).json({ success: false, message: "That catering manager was not found" });
+        return;
+      }
+      if (manager.banned === true) {
+        response.status(409).json({ success: false, message: "That catering manager is deactivated. Reactivate them first." });
+        return;
+      }
+      const { managerId: _ignored, ...packageBody } = body as Record<string, unknown>;
+      const created = await createPackageForManager(database, packageBody, managerId);
+      if (!created) {
+        response.status(400).json({ success: false, message: "Invalid catering package details" });
+        return;
+      }
+      response.status(201).json({ success: true, package: created });
     },
   );
 
